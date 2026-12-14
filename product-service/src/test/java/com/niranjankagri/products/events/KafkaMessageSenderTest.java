@@ -7,7 +7,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
@@ -66,6 +69,19 @@ class KafkaMessageSenderTest {
     }
 
     @Test
+    @DisplayName("[TC-217] A send that fails at once (broker away, topic unknown) fails the publish the same way")
+    @SuppressWarnings("unchecked")
+    void tc217_sendFailingAtOnceFails() {
+        when(kafka.send(any(ProducerRecord.class))).thenThrow(new org.springframework.kafka.KafkaException(
+            "Send failed", new org.apache.kafka.common.errors.TimeoutException("Topic stock.reserved not present")));
+
+        assertThatThrownBy(() -> sender.send(MESSAGE))
+            .isInstanceOf(EventPublishException.class)
+            .hasMessage("Could not publish event to stock.reserved (key 7)")
+            .hasRootCauseMessage("Topic stock.reserved not present");
+    }
+
+    @Test
     @DisplayName("[TC-212] The log transport is the default; app.events.transport=kafka selects the Kafka sender")
     void tc212_transportChosenByProperty() {
         ApplicationContextRunner runner = new ApplicationContextRunner()
@@ -77,6 +93,30 @@ class KafkaMessageSenderTest {
         runner.withPropertyValues("app.events.transport=kafka")
             .run(context -> assertThat(context).getBean(MessageSender.class)
                 .isInstanceOf(KafkaMessageSender.class));
+    }
+
+    @Test
+    @DisplayName("[TC-216] Kafka profile: the producer drops a record before the sender stops waiting, and fails fast")
+    void tc216_failedSendIsNeverWrittenLater() throws IOException {
+        Properties kafkaProfile = new Properties();
+        try (InputStream in = getClass().getResourceAsStream("/application-kafka.properties")) {
+            kafkaProfile.load(in);
+        }
+        long deliveryTimeout = millis(kafkaProfile, "delivery.timeout.ms");
+        long maxBlock = millis(kafkaProfile, "max.block.ms");
+        long requestTimeout = millis(kafkaProfile, "request.timeout.ms");
+
+        // If the sender gave up first, the producer could still write the record after the API answered 503.
+        assertThat(deliveryTimeout).isLessThan(KafkaMessageSender.SEND_TIMEOUT.toMillis());
+        // Kafka's own rule (delivery timeout >= linger + request timeout), and a bounded wait in send() itself.
+        assertThat(deliveryTimeout).isGreaterThanOrEqualTo(requestTimeout);
+        assertThat(maxBlock).isLessThanOrEqualTo(deliveryTimeout);
+    }
+
+    private static long millis(Properties profile, String producerProperty) {
+        String value = profile.getProperty("spring.kafka.producer.properties." + producerProperty);
+        assertThat(value).as(producerProperty + " in application-kafka.properties").isNotNull();
+        return Long.parseLong(value);
     }
 
     private static SendResult<String, byte[]> acknowledged() {

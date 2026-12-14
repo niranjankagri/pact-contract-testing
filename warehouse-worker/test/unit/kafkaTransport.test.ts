@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { STOCK_RESERVED } from '../../src/events.js';
 import {
   deliver,
+  MAX_RETRY_DELAY_MS,
+  retryDelay,
   toIncoming,
   UnreadableRecordError,
   type DeliveredRecord,
@@ -74,5 +76,20 @@ describe('Kafka transport', () => {
     expect(notJson.reason).toBe('Value on stock.reserved is not JSON');
     expect(unknown.reason).toBe('No handler for topic stock.unknown');
     expect(worker.pickList.all()).toHaveLength(0);
+  });
+});
+
+describe('Kafka transport reconnects', () => {
+  it('waits longer after each failed attempt, up to the maximum, and keeps trying', () => {
+    expect([1, 2, 3, 4, 5, 6, 50].map((attempt) => retryDelay(attempt))).toEqual([
+      500,
+      1_000,
+      2_000,
+      4_000,
+      MAX_RETRY_DELAY_MS,
+      MAX_RETRY_DELAY_MS,
+      MAX_RETRY_DELAY_MS,
+    ]);
+    expect(retryDelay(4, 3_000)).toBe(3_000);
   });
 });

@@ -81,9 +81,30 @@ export interface KafkaTransportOptions {
   bootstrapBrokers: string[];
   groupId: string;
   clientId?: string;
+  /** The longest wait between two reconnect attempts while the broker is away (default 5 s). */
+  maxRetryDelayMs?: number;
 }
 
-/** Connects a WarehouseWorker to Kafka: one consumer in a consumer group, offsets committed automatically. */
+/** The first wait after a failed attempt; each further attempt waits twice as long, up to the maximum. */
+export const FIRST_RETRY_DELAY_MS = 250;
+export const MAX_RETRY_DELAY_MS = 5_000;
+
+/**
+ * How long to wait before reconnect attempt `attempt` (1, 2, 3, ...): 500 ms, 1 s, 2 s, 4 s, then the maximum.
+ * Doubling keeps a long outage from flooding the broker with attempts; the maximum keeps recovery quick once it
+ * is back.
+ */
+export function retryDelay(attempt: number, maxMs = MAX_RETRY_DELAY_MS): number {
+  return Math.min(maxMs, FIRST_RETRY_DELAY_MS * 2 ** attempt);
+}
+
+/**
+ * Connects a WarehouseWorker to Kafka: one consumer in a consumer group, offsets committed automatically.
+ *
+ * The client retries without limit while the broker is unreachable. With the client's default (3 retries, 1 s
+ * apart) the consumer gave up for good about 12 s into an outage and never read another record; a worker should
+ * wait for the broker instead. The end-to-end outage test (TC-406) stops Kafka for longer than that.
+ */
 export class KafkaTransport {
   private readonly consumer: Consumer<string, string, string, string>;
 
@@ -97,6 +118,8 @@ export class KafkaTransport {
       clientId: options.clientId ?? 'warehouse-worker',
       bootstrapBrokers: options.bootstrapBrokers,
       deserializers: stringDeserializers,
+      retries: true,
+      retryDelay: (_client, _operationId, attempt) => retryDelay(attempt, options.maxRetryDelayMs),
     });
   }
 

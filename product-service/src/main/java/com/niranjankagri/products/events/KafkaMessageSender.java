@@ -6,6 +6,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.KafkaException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -20,8 +21,10 @@ import org.springframework.stereotype.Component;
  * header.
  *
  * <p>The send waits for the broker's acknowledgement, so a reservation whose event could not be written fails
- * instead of losing the event silently. A production service would write the event to an outbox table in the same
- * transaction as the reservation; integration-testing-testcontainers shows that pattern.
+ * instead of losing the event silently. The "kafka" profile makes the producer give up on a record after 5 s
+ * ({@code delivery.timeout.ms}), before this class stops waiting ({@link #SEND_TIMEOUT}): a send reported as failed
+ * has been dropped by the producer and is not written later. A production service would write the event to an
+ * outbox table in the same transaction as the reservation; integration-testing-testcontainers shows that pattern.
  */
 @Component
 @ConditionalOnProperty(name = "app.events.transport", havingValue = "kafka")
@@ -30,7 +33,8 @@ public class KafkaMessageSender implements MessageSender {
     public static final String CONTENT_TYPE_HEADER = "contentType";
 
     private static final Logger log = LoggerFactory.getLogger(KafkaMessageSender.class);
-    private static final Duration SEND_TIMEOUT = Duration.ofSeconds(10);
+    /** How long a send may take; longer than the producer's own delivery timeout in the "kafka" profile. */
+    public static final Duration SEND_TIMEOUT = Duration.ofSeconds(10);
 
     private final KafkaTemplate<String, byte[]> kafka;
 
@@ -53,6 +57,10 @@ public class KafkaMessageSender implements MessageSender {
             Thread.currentThread().interrupt();
             throw new EventPublishException(message, e);
         } catch (ExecutionException | TimeoutException e) {
+            throw new EventPublishException(message, e);
+        } catch (KafkaException | org.springframework.kafka.KafkaException e) {
+            // send() itself fails, without a future, when the topic's partitions are unknown and the broker is away
+            // for max.block.ms ("Topic ... not present in metadata"): the same outage, so the same failure.
             throw new EventPublishException(message, e);
         }
     }

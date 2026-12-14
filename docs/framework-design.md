@@ -97,8 +97,23 @@ Why the project is built the way it is. The README says what it does and how to 
   the contracts allow.
 - **Transport choice by property, not by code:** `@ConditionalOnProperty(app.events.transport)` picks the sender;
   the logging sender is the default (`matchIfMissing`), so the Pact tests and the normal app need no Kafka.
-- **Publishing waits for the acknowledgement** (`acks=all`, idempotent producer, 10 s): a reservation whose event
+- **Publishing waits for the acknowledgement** (`acks=all`, idempotent producer): a reservation whose event
   was not written fails instead of losing the event silently. A production service would use an outbox.
+- **A failed send must stay failed:** the producer drops a record after `delivery.timeout.ms` (5 s), which is
+  shorter than the sender's own wait (10 s). The other way round, the API answered an error while the producer
+  kept the record and wrote it once Kafka was back: an event for a reservation the client was told had failed
+  (shown by the outage test before the timeouts were set). TC-216 keeps the order of the two timeouts.
+- **Undo on failure, 503 for the client:** if `StockReserved` cannot be published, `ReservationService` puts the
+  stock back and the API answers `503` with `Retry-After`, so trying again is safe. If only `StockDepleted` fails,
+  the reservation stands (the warehouse already picks it) and the missed reorder is logged: undoing a reservation
+  the warehouse knows about would be worse.
+- **The consumer waits for the broker:** `retries: true` with a doubling delay capped at 5 s. The client's default
+  (3 retries) ended the consumer's stream about 12 s into an outage, for good; a worker that stops reading is a
+  silent outage of its own.
+- **Outage test, not only unit tests:** `kafkaOutage.e2e.test.ts` stops the real broker for 20 s (longer than the
+  default retries last). It found a path the unit tests had missed: with no topic metadata, `KafkaTemplate.send()`
+  throws at once instead of returning a failed future. It runs only when the script passes the Compose file, so
+  it never stops a broker it did not start.
 - **Bad data is rejected, not thrown** in `KafkaTransport`: one poison record must not stop the consumer. A real
   worker would send it to a dead-letter topic.
 - **Topics are created by the test** (3 partitions) and the broker never creates topics by itself

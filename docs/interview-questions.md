@@ -16,7 +16,7 @@ Spring Boot 4.2, Java 17, Node 24.
 4. [The provider side](#4-the-provider-side) (Q33-Q44)
 5. [Pact Broker and deployment safety](#5-pact-broker-and-deployment-safety) (Q45-Q60)
 6. [CI/CD and team process](#6-cicd-and-team-process) (Q61-Q67)
-7. [Scenarios and pitfalls](#7-scenarios-and-pitfalls) (Q68-Q78)
+7. [Scenarios and pitfalls](#7-scenarios-and-pitfalls) (Q68-Q79)
 8. [Quick reference](#8-quick-reference)
 
 ---
@@ -688,7 +688,23 @@ reason.
 (`KafkaMessageSender`), warehouse-worker's `KafkaTransport` in `test/e2e/kafkaFlow.e2e.test.ts` (TC-401 to
 TC-404). Removing the content-type header gets every record rejected; a random key makes the flow time out.
 
-### Q77. Describe this project in two minutes.
+### Q77. Kafka goes down. What should the producer and the consumer do, and how do you test it?
+
+The producer should fail fast and for good: bound the wait (`max.block.ms`, `delivery.timeout.ms`), and make the
+producer give up on a record before your code stops waiting for it. Otherwise the request fails while the record
+is still buffered and gets written once the broker is back, an event for something the client was told had
+failed. Then undo the business change (or never make it, with an outbox) and answer `503` with `Retry-After`.
+The consumer should wait for the broker instead of giving up: retry without limit with a capped backoff, because a
+consumer that stops reading is a silent outage of its own. Test it for real: stop the broker for longer than the
+default retries last, check the refusal, the unchanged data, the recovery of both sides, and that nothing refused
+shows up later.
+
+**In the project:** `kafkaOutage.e2e.test.ts` (TC-405 to TC-407) stops Kafka for 20 s. Without the timeouts the
+refusal took 10 s and the refused reservation's event arrived after the restart; with the client's default
+retries the worker stopped reading for good. The test also found that `KafkaTemplate.send()` can throw at once
+(no topic metadata), which the sender now handles (TC-217).
+
+### Q78. Describe this project in two minutes.
 
 "Three services in two languages: a TypeScript checkout client, a TypeScript warehouse worker and a Java Spring
 Boot product API. The checkout client's Pact tests run its real HTTP client against Pact's mock server and write
@@ -700,17 +716,17 @@ pending pacts, while can-i-deploy blocks the consumer. A second consumer, a Type
 message contract for two stock events: the provider's verification runs the real reservation code and checks the
 event it publishes, body and metadata (topic, partition key), so can-i-deploy covers HTTP and events; a second
 demo shows a breaking event change blocked the same way. An optional flow sends the same events through a real Kafka
-broker to the worker, checking key, header, ordering and delivery. Everything runs with one command and in GitHub
-Actions."
+broker to the worker, checking key, header, ordering and delivery, and a broker outage: reservations are refused
+cleanly and both services recover. Everything runs with one command and in GitHub Actions."
 
 **In the project:** README.
 
-### Q78. What would you add next?
+### Q79. What would you add next?
 
 An outbox and a dead-letter topic around the Kafka flow, a broker webhook to a provider pipeline, `can-i-merge` on
 pull requests, broker authentication, and a provider with a real database via Testcontainers. (The second consumer
 and message pacts were added in December 2026: warehouse-worker, with a breaking-change demo for an event and an
-optional Kafka end-to-end flow.)
+optional Kafka end-to-end flow with an outage test.)
 
 **In the project:** "Known limitations" in the README and design doc section 9.
 
