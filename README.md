@@ -13,8 +13,8 @@ over HTTP and over events:
 - a **self-hosted Pact Broker** (Docker) that stores contracts and verification results and answers
   **can-i-deploy**.
 
-The whole workflow runs with one command locally and in GitHub Actions, including a demo of a breaking change
-that the broker stops before it reaches production.
+The whole workflow runs with one command locally and in GitHub Actions, including demos of a breaking change
+to the HTTP contract and to the event contract, which the broker stops before they reach production.
 
 ## Why contract tests
 
@@ -43,7 +43,7 @@ Each side tests alone, in seconds, and a breaking change is caught in the build 
 | Consumer version selectors: main branch, deployed/released, matching branch                                                | `ProductPactBrokerTest.java`                                    |
 | **Pending and WIP pacts**: a consumer's new expectation never breaks the provider's build                                  | `ProductPactBrokerTest.java`, breaking demo                     |
 | Publishing, verification results, `can-i-deploy`, `record-deployment`, environments                                        | `scripts/contract-flow.mjs`                                     |
-| Breaking-change demo: provider stays green, consumer blocked, reason checked                                               | `scripts/breaking-change-demo.mjs`                              |
+| Breaking-change demos (HTTP and event): provider stays green, consumer blocked, reason checked                             | `scripts/breaking-change-demo.mjs`                              |
 | Self-hosted Pact Broker + PostgreSQL in Docker Compose                                                                     | `broker/docker-compose.yml`                                     |
 | CI: consumer and provider jobs, then the full broker workflow, matrix on the run page                                      | `.github/workflows/contract.yml`                                |
 | Mutation checks: renaming a field in the provider fails verification with the field's name                                 | see "Results"                                                   |
@@ -100,7 +100,7 @@ so the whole workflow (publish, verify, can-i-deploy) runs without real teams or
 
 ## Test cases
 
-Every contract and provider API test starts with its case ID (`[TC-304] reserves stock for a product`, `tc206_...` with `@DisplayName("[TC-206] ...")`). The cases are written out for a manual run against the running provider in [docs/manual-test-cases.md](docs/manual-test-cases.md): provider API TC-201 to TC-207, provider events TC-208 and TC-209, HTTP contract TC-301 to TC-307, event contract TC-311 and TC-312. Pact interaction descriptions stay unchanged, because they identify the interactions in the pact file and the broker.
+Every contract and provider API test starts with its case ID (`[TC-304] reserves stock for a product`, `tc206_...` with `@DisplayName("[TC-206] ...")`). The cases are written out for a manual run against the running provider in [docs/manual-test-cases.md](docs/manual-test-cases.md): provider API TC-201 to TC-207, provider events TC-208 and TC-209, HTTP contract TC-301 to TC-307, event contract TC-311 to TC-313. Pact interaction descriptions stay unchanged, because they identify the interactions in the pact file and the broker.
 
 ## Project structure
 
@@ -114,7 +114,7 @@ warehouse-worker/                MESSAGE CONSUMER (TypeScript, Node 24)
   src/events.ts                  the two events and their parsing (tolerant reader, one error per bad field)
   src/worker.ts                  routes a message by topic; ignores an event delivered twice
   src/pickList.ts, reorders.ts   what the events change
-  test/pact/                     Pact V4 message contract tests
+  test/pact/                     Pact V4 message contract tests (+ the pick-zones feature for the demo)
   test/unit/                     validation, duplicates, unknown topics
 product-service/                 PROVIDER (Java 17, Spring Boot 4.2, Maven wrapper)
   src/main/java/.../product      GET /products/{id}, GET /products?ids=&category=
@@ -136,7 +136,8 @@ Needs Node 24, Java 17+ (`JAVA_HOME` set) and Docker.
 npm ci && npm ci --prefix checkout-web && npm ci --prefix warehouse-worker
 
 npm run contract        # broker up, consumer tests, publish, provider verification, can-i-deploy, record deployment
-npm run demo:breaking   # after "contract": a consumer feature the provider does not support yet
+npm run demo:breaking         # after "contract": an HTTP consumer feature the provider does not support yet
+npm run demo:breaking:event   # after "contract": an event field the provider does not publish yet
 npm run broker:down     # stop the broker and delete its data
 ```
 
@@ -164,12 +165,20 @@ cd product-service && ./mvnw test           # 15 own tests + verification of the
 5. **can-i-deploy checkout-web** and **warehouse-worker** to production: has this version been verified against
    the provider version in production? Then **record-deployment** for each.
 
-## The breaking-change demo
+## The breaking-change demos
 
-On branch `feature/discounts`, checkout-web starts expecting a `discountPercent` field that product-service does
-not send.
+Two scenarios, one per contract, run by the same script (`scripts/breaking-change-demo.mjs http|event`):
 
-- The consumer's tests pass: they run against the mock server, which returns what the contract says.
+| Scenario                      | Consumer branch      | New expectation the provider does not meet yet    | Verification fails with                                     |
+| ----------------------------- | -------------------- | ------------------------------------------------- | ----------------------------------------------------------- |
+| `npm run demo:breaking`       | `feature/discounts`  | checkout-web reads `discountPercent` (HTTP)       | `Actual map is missing the following keys: discountPercent` |
+| `npm run demo:breaking:event` | `feature/pick-zones` | warehouse-worker reads `pickZone` (StockReserved) | `Actual map is missing the following keys: pickZone`        |
+
+In the event scenario the feature's test (TC-313) replaces TC-311 on that branch: same description and provider
+state, one more field, so the provider runs its real reservation code and compares the event it publishes with
+the new expectation. Both scenarios follow the same steps:
+
+- The consumer's tests pass: they run against what the contract says (Pact's mock server or example message).
 - The new contract is published from the feature branch.
 - product-service's normal build verifies it as a **WIP / pending** pact: the verification fails, but the
   provider's build stays green, because a consumer's unfinished feature must not block the provider team. The
@@ -180,13 +189,14 @@ not send.
 ![can-i-deploy: yes for main, no for the feature branch](docs/images/can-i-deploy.png)
 
 The broker's matrix after both runs: the main version verified and deployed, the feature version failed.
+In CI the run summary shows the same matrix for both consumers, with one failed feature version each.
 
 ![Pact Broker matrix](docs/images/broker-matrix.png)
 
 ## Results
 
 - **checkout-web:** 12 tests (6 contract, 6 unit), about 3 s.
-- **warehouse-worker:** 12 tests (2 message contract, 10 unit), about 2 s.
+- **warehouse-worker:** 12 tests (2 message contract, 10 unit), about 2 s; TC-313 runs only in the event demo.
 - **Provider:** 15 own tests + 8 verified interactions (6 HTTP, 2 messages).
 - **Full workflow locally:** about 35 s with the broker already running.
 - **CI:** all three jobs green, about 1.5 minutes; the run page shows the broker matrix.
@@ -205,8 +215,8 @@ The broker's matrix after both runs: the main version verified and deployed, the
 
 1. **Consumer (checkout-web)** and **Consumer (warehouse-worker)** (lint, typecheck, unit + contract tests, pact
    file as an artifact) and **Provider** (`./mvnw test` on Temurin 17) in parallel.
-2. **Pact workflow with broker**: Docker Compose broker, `npm run contract`, `npm run demo:breaking`, and the
-   broker's matrix as a table on the run's summary page.
+2. **Pact workflow with broker**: Docker Compose broker, `npm run contract`, both breaking-change demos
+   (`demo:breaking`, `demo:breaking:event`), and the broker's matrix as a table on the run's summary page.
 
 The consumer and provider test results are kept as JUnit XML (`junit-consumer`, `junit-warehouse-worker`,
 `junit-provider`), which
@@ -246,7 +256,6 @@ Contract testing and Pact questions, each answered with a pointer to this projec
 - warehouse-worker's events are not sent over a real broker here (a logging sender stands in for Kafka); the
   contract is checked on the message before the transport. Kafka delivery is covered in
   integration-testing-testcontainers.
-- No breaking-change demo for the event contract yet; the mutation checks under "Results" show what fails.
 - The broker in CI is new for every run, so pacts are always "pending" there on the first verification; the
   gate is `can-i-deploy`, which is what pipelines rely on anyway.
 - The broker has no authentication (local demo); a shared broker needs basic auth or tokens.

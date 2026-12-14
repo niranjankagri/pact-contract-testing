@@ -3,7 +3,8 @@
 #      checkout-web has an HTTP contract, warehouse-worker a message (event) contract
 #   2. the contract job runs the whole Pact workflow against a fresh Pact Broker (Docker Compose):
 #      publish -> provider verification with results -> can-i-deploy -> record-deployment,
-#      then the breaking-change demo (can-i-deploy must say no), and writes the broker's matrix to the summary.
+#      then the breaking-change demos for the HTTP and the event contract (can-i-deploy must say no each time),
+#      and writes the broker's matrix to the summary.
 #
 # In a real setup the consumer and provider live in separate repositories with their own pipelines, sharing one
 # long-lived broker; a broker webhook starts the provider's verification when a changed contract is published.
@@ -156,8 +157,10 @@ jobs:
           npm ci --prefix warehouse-worker
       - name: Contract workflow (broker up, test, publish, verify, can-i-deploy, record deployment)
         run: npm run contract
-      - name: Breaking-change demo (can-i-deploy must say no)
+      - name: Breaking-change demo, HTTP contract (can-i-deploy must say no)
         run: npm run demo:breaking
+      - name: Breaking-change demo, event contract (can-i-deploy must say no)
+        run: npm run demo:breaking:event
       - name: Broker matrix to the run summary
         if: ${{ !cancelled() }}
         run: node scripts/summary.mjs >> "$GITHUB_STEP_SUMMARY"

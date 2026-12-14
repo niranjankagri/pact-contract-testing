@@ -66,8 +66,8 @@ export async function ensureEnvironment(name) {
  * The broker's verification result for one consumer version against the provider: true, false, or undefined
  * when it was never verified. Used to check WHY can-i-deploy said no.
  */
-export async function verificationResult(consumerVersion) {
-  const url = `${BROKER_URL}/matrix?q[][pacticipant]=checkout-web&q[][version]=${encodeURIComponent(consumerVersion)}&q[][pacticipant]=product-service&latestby=cvpv`;
+export async function verificationResult(consumer, consumerVersion) {
+  const url = `${BROKER_URL}/matrix?q[][pacticipant]=${consumer}&q[][version]=${encodeURIComponent(consumerVersion)}&q[][pacticipant]=product-service&latestby=cvpv`;
   const { matrix } = await (await fetch(url, { headers: { Accept: 'application/hal+json' } })).json();
   return matrix[0]?.verificationResult?.success;
 }

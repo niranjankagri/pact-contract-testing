@@ -10,7 +10,7 @@ leads straight to the case below.
 | TC-201 to TC-207 | product-service REST API (provider) | `product-service/.../ProductApiTest.java` |
 | TC-208, TC-209 | product-service stock events: topic, key, JSON (provider) | `product-service/.../events/EventMessageFactoryTest.java` |
 | TC-301 to TC-307 | Contract checkout-web → product-service (consumer expectations) | `checkout-web/test/pact/*.pact.test.ts`, verified against the provider by `ProductPactFolderTest` / `ProductPactBrokerTest` |
-| TC-311, TC-312 | Event contract product-service → warehouse-worker (message consumer expectations) | `warehouse-worker/test/pact/stockEvents.pact.test.ts`, verified by the same provider tests |
+| TC-311 to TC-313 | Event contract product-service → warehouse-worker (message consumer expectations) | `warehouse-worker/test/pact/*.pact.test.ts`, verified by the same provider tests |
 
 The Pact interaction descriptions (`uponReceiving(...)`, `expectsToReceive(...)`) are **not** renamed: they identify each
 interaction in the pact file and in the broker, so a new description would look like a new contract.
@@ -47,6 +47,7 @@ Not listed: unit tests (`checkout-web/test/unit`, `warehouse-worker/test/unit`, 
 | TC-307 | Contract (feature in progress): product discount | Contract | Low |
 | TC-311 | Event contract: a StockReserved event puts the units on the pick list | Contract / Events | High |
 | TC-312 | Event contract: a StockDepleted event reorders the product | Contract / Events | High |
+| TC-313 | Event contract (feature in progress): pick zone on StockReserved | Contract / Events | Low |
 
 ---
 
@@ -205,3 +206,16 @@ and compare the logged message (TC-208) with the table.
 | Action | reserve 2 units of product 1: the last ones |
 | Expected metadata | `topic` `stock.depleted`, `key` digits only, `contentType` `application/json` |
 | Expected body | `eventId` (UUID), `productId` (integer), `occurredAt` (ISO instant, UTC); warehouse-worker opens one reorder for product 1 |
+
+### TC-313 Event contract (feature in progress): pick zone on StockReserved
+
+Runs only in the event breaking-change demo (`PACT_PICK_ZONES=1`, `scripts/breaking-change-demo.mjs event`), and
+then replaces TC-311 (same description and provider state).
+
+| Field | Value |
+|---|---|
+| Provider state | stock is reserved (product 1, stock 25, quantity 2) |
+| Action | reserve 2 units of product 1 |
+| Expected metadata | as TC-311 |
+| Expected body | as TC-311, plus `pickZone` (aisle letter and two digits, e.g. `B07`) |
+| Today | product-service publishes no `pickZone`, so verification fails (`Actual map is missing the following keys: pickZone`) and `can-i-deploy` stops warehouse-worker's feature version: the expected outcome until the provider publishes the field |

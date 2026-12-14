@@ -6,40 +6,20 @@
 // verification runs the real reservation code and compares the published message with this contract.
 import { MatchersV3 } from '@pact-foundation/pact';
 import { describe, expect, it } from 'vitest';
-import { ISO_INSTANT, STOCK_DEPLETED, STOCK_RESERVED } from '../../src/events.js';
+import { STOCK_DEPLETED, STOCK_RESERVED } from '../../src/events.js';
 import { PickList } from '../../src/pickList.js';
 import { ReorderQueue } from '../../src/reorders.js';
 import { WarehouseWorker } from '../../src/worker.js';
 import { createPact } from './pactSetup.js';
+import { incoming, isoInstant, metadata, PICK_ZONES_FEATURE } from './stockEventContract.js';
 
-const { integer, regex, uuid } = MatchersV3;
-
-const isoInstant = (example: string) => regex(ISO_INSTANT, example);
-
-/** The metadata the worker relies on: the topic routes the message, the key keeps one product's events in order. */
-const metadata = (topic: string) => ({
-  topic,
-  key: regex(/^\d+$/, '1'),
-  contentType: 'application/json',
-});
-
-/** The example message Pact hands to the test (the package does not export this type). */
-interface ContractMessage {
-  contents: { content: unknown };
-  metadata: Record<string, unknown>;
-}
-
-/** The message as the transport would hand it to the worker: topic from the metadata, JSON body. */
-function incoming(message: ContractMessage) {
-  const content = message.contents.content;
-  const body: unknown = Buffer.isBuffer(content) ? JSON.parse(content.toString('utf8')) : content;
-  return { topic: String(message.metadata.topic), body };
-}
+const { integer, uuid } = MatchersV3;
 
 describe('warehouse-worker <- product-service stock events', () => {
   const pact = createPact();
 
-  it('[TC-311] puts a StockReserved event on the pick list', async () => {
+  // On feature/pick-zones, pickZones.pact.test.ts (TC-313) replaces this expectation (breaking-change demo).
+  it.skipIf(PICK_ZONES_FEATURE)('[TC-311] puts a StockReserved event on the pick list', async () => {
     await pact
       .addAsynchronousInteraction()
       .given('stock is reserved', { productId: 1, stock: 25, quantity: 2 })
