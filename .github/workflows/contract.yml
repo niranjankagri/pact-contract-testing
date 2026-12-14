@@ -5,6 +5,7 @@
 #      publish -> provider verification with results -> can-i-deploy -> record-deployment,
 #      then the breaking-change demos for the HTTP and the event contract (can-i-deploy must say no each time),
 #      and writes the broker's matrix to the summary.
+#   3. optional, alongside: the stock events over a real Kafka broker end to end (kafka-e2e, not a required check).
 #
 # In a real setup the consumer and provider live in separate repositories with their own pipelines, sharing one
 # long-lived broker; a broker webhook starts the provider's verification when a changed contract is published.
@@ -126,6 +127,42 @@ jobs:
           path: product-service/target/surefire-reports/TEST-*.xml
           if-no-files-found: warn
           retention-days: 30
+
+  # Optional (not a required check): the stock events over a real Kafka broker, product-service -> Kafka ->
+  # warehouse-worker. The contract job above checks the message itself; this checks the transport around it.
+  kafka-e2e:
+    name: Kafka end-to-end (optional)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: maven
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: warehouse-worker/package-lock.json
+      - run: npm ci --prefix warehouse-worker
+      - name: Kafka up, product-service with the kafka profile, worker end-to-end tests, clean up
+        run: npm run e2e:kafka -- --reporter=default --reporter=junit --outputFile.junit=test-results/junit-e2e.xml
+      - name: Keep the JUnit results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-kafka-e2e
+          path: warehouse-worker/test-results/junit-e2e.xml
+          if-no-files-found: warn
+          retention-days: 30
+      - name: product-service log on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: product-service-kafka-log
+          path: product-service/target/e2e-kafka.log
+          retention-days: 14
 
   contract:
     name: Pact workflow with broker

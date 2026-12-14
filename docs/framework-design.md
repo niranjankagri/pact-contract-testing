@@ -82,10 +82,34 @@ Why the project is built the way it is. The README says what it does and how to 
 - **Provider state with an action:** "stock is reserved" {productId, stock, quantity} stores the product; the
   message method then reserves. With quantity == stock the reservation takes the last unit, so the same state
   also gives the `StockDepleted` interaction its event.
-- **Ports and adapters:** `MessageSender` is the transport port. The demo's adapter logs; a Kafka adapter would
-  replace it without changing the contract, because the contract is checked on the `EventMessage`.
+- **Ports and adapters:** `MessageSender` is the transport port. The default adapter logs; `KafkaMessageSender`
+  (property `app.events.transport=kafka`, the `kafka` profile) replaces it without changing the contract, because
+  the contract is checked on the `EventMessage`. On the consumer side `KafkaTransport` is the adapter in front of
+  `WarehouseWorker.handle()`, which the contract tests call directly.
 
-## 6. Broker and deployment safety
+## 6. The optional Kafka end-to-end flow
+
+- **What it adds:** the contract cannot see the transport. The flow checks the record key (product id), the
+  `contentType` header, delivery to a consumer group, per-key ordering on a 3-partition topic, and that the worker
+  applies what arrives. It does not repeat the contract's field checks.
+- **Optional, on purpose:** `npm run contract` needs only the Pact Broker; the flow needs Kafka and a running
+  product-service. In CI it is its own job, not a required check, so a broker hiccup cannot block a merge that
+  the contracts allow.
+- **Transport choice by property, not by code:** `@ConditionalOnProperty(app.events.transport)` picks the sender;
+  the logging sender is the default (`matchIfMissing`), so the Pact tests and the normal app need no Kafka.
+- **Publishing waits for the acknowledgement** (`acks=all`, idempotent producer, 10 s): a reservation whose event
+  was not written fails instead of losing the event silently. A production service would use an outbox.
+- **Bad data is rejected, not thrown** in `KafkaTransport`: one poison record must not stop the consumer. A real
+  worker would send it to a dead-letter topic.
+- **Topics are created by the test** (3 partitions) and the broker never creates topics by itself
+  (`auto.create.topics.enable=false`), so a typo in a topic name fails instead of creating a new topic.
+- **Client:** `@platformatic/kafka`, pure JavaScript and maintained. `kafkajs` has had no release since 2023;
+  Confluent's client needs a native library whose installer pulls an old `tar` with open advisories.
+- **One finding on the way:** with spring-kafka on the classpath, `@Repository` beans get an exception-translation
+  proxy; `ProductRepository.seed()` was `final`, so on the proxy it ran against the proxy's own empty fields.
+  `seed()` is no longer final, and the constructor uses a private method.
+
+## 7. Broker and deployment safety
 
 - **Versions** are the git commit; **branches** come from git (or from the CI context, where git is on a
   detached HEAD).
@@ -102,7 +126,7 @@ Why the project is built the way it is. The README says what it does and how to 
   the command fail; the script asks the broker that the feature version's verification failed, and only then
   counts the demo as passed. (This check exists because the first version of the demo did count such a "no".)
 
-## 7. Local and CI
+## 8. Local and CI
 
 - `npm run contract`, `npm run demo:breaking` and `npm run demo:breaking:event` run the same steps as CI, so a CI failure can be reproduced
   with one command.
@@ -113,11 +137,11 @@ Why the project is built the way it is. The README says what it does and how to 
 - The broker health check uses `127.0.0.1`: in the Alpine image `localhost` resolves to IPv6, where the broker
   does not listen.
 
-## 8. What a real setup adds
+## 9. What a real setup adds
 
 - Separate repositories and pipelines per service, one long-lived broker with authentication.
 - A webhook on `contract_requiring_verification_published` that runs the provider verification for exactly the
   changed contract.
 - `can-i-deploy` with `--retry-while-unknown` in deployment pipelines, while a verification is still running.
-- A real transport behind the message contracts (a Kafka sender and listener).
+- An outbox and a dead-letter topic around the Kafka flow, and broker authentication (SASL/TLS).
 - Bi-directional contracts (PactFlow) when the provider already has an OpenAPI spec and its own tests.

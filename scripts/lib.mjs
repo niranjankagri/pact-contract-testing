@@ -4,7 +4,7 @@ import path from 'node:path';
 
 export const ROOT = path.resolve(import.meta.dirname, '..');
 export const BROKER_URL = process.env.PACT_BROKER_BASE_URL ?? 'http://localhost:9292';
-const IS_WINDOWS = process.platform === 'win32';
+export const IS_WINDOWS = process.platform === 'win32';
 
 /** Prints a step header, so the output reads like a checklist. */
 export function step(title) {

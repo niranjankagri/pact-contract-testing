@@ -12,7 +12,9 @@
     "broker:down": "docker compose -f broker/docker-compose.yml down -v",
     "contract": "node scripts/contract-flow.mjs",
     "demo:breaking": "node scripts/breaking-change-demo.mjs http",
-    "demo:breaking:event": "node scripts/breaking-change-demo.mjs event"
+    "demo:breaking:event": "node scripts/breaking-change-demo.mjs event",
+    "e2e:kafka": "node scripts/kafka-e2e.mjs",
+    "kafka:down": "docker compose -f kafka/docker-compose.yml down -v"
   },
   "author": "Niranjan Kumar Agri",
   "license": "MIT",

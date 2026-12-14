@@ -52,6 +52,15 @@ updates:
       docker-compose-broker-minor-patch:
         update-types: [minor, patch]
 
+  - package-ecosystem: docker-compose
+    directory: "/kafka"
+    schedule:
+      interval: monthly
+    ignore:
+      # warehouse-worker's Kafka client (@platformatic/kafka) supports Kafka up to 4.2; raise this with the client.
+      - dependency-name: "apache/kafka-native"
+        versions: [">= 4.3.0"]
+
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
