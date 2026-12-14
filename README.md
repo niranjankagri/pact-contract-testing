@@ -1,11 +1,15 @@
-# Pact Contract Testing: TypeScript consumer, Java provider
+# Pact Contract Testing: TypeScript consumers, Java provider, HTTP and event contracts
 
 [![Contract tests](https://github.com/niranjankagri/pact-contract-testing/actions/workflows/contract.yml/badge.svg)](https://github.com/niranjankagri/pact-contract-testing/actions/workflows/contract.yml)
 
-Consumer-driven contract testing with [Pact](https://docs.pact.io) between two services in two languages:
+Consumer-driven contract testing with [Pact](https://docs.pact.io) between three services in two languages,
+over HTTP and over events:
 
-- **checkout-web** (consumer): a TypeScript checkout client that calls the product API;
-- **product-service** (provider): a Java 17 Spring Boot 4 API for products and stock reservations;
+- **checkout-web** (HTTP consumer): a TypeScript checkout client that calls the product API;
+- **warehouse-worker** (message consumer): a TypeScript worker that handles product-service's stock events
+  (`StockReserved` -> pick list, `StockDepleted` -> reorder);
+- **product-service** (provider): a Java 17 Spring Boot 4 API for products and stock reservations, which also
+  publishes those events;
 - a **self-hosted Pact Broker** (Docker) that stores contracts and verification results and answers
   **can-i-deploy**.
 
@@ -27,22 +31,25 @@ Each side tests alone, in seconds, and a breaking change is caught in the build 
 
 ## What it shows
 
-| Topic                                                                                                                      | Where                                                |
-| -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| Pact V4 consumer tests with matchers (`integer`, `decimal`, `uuid`, ISO-instant regex, `eachLike`)                         | `checkout-web/test/pact/productService.pact.test.ts` |
-| Provider states **with parameters** (`given('a product exists', { id, price, stock })`)                                    | consumer tests + `ProductPactVerificationBase.java`  |
-| Auth in contracts: any Bearer token in the pact, a request filter injects a valid one (and keeps the 401 case without one) | `ProductPactVerificationBase.java`                   |
-| Error contracts: 401, 404, 409 with `available`                                                                            | consumer tests                                       |
-| Tolerant reader: the consumer copies only the fields it uses                                                               | `checkout-web/src/productClient.ts`                  |
-| Provider verification with JUnit 5 + Spring Boot on a random port                                                          | `product-service/src/test/.../pact/`                 |
-| Verification from the pacts folder (local) or the broker (CI), chosen by one variable                                      | `ProductPactFolderTest`, `ProductPactBrokerTest`     |
-| Consumer version selectors: main branch, deployed/released, matching branch                                                | `ProductPactBrokerTest.java`                         |
-| **Pending and WIP pacts**: a consumer's new expectation never breaks the provider's build                                  | `ProductPactBrokerTest.java`, breaking demo          |
-| Publishing, verification results, `can-i-deploy`, `record-deployment`, environments                                        | `scripts/contract-flow.mjs`                          |
-| Breaking-change demo: provider stays green, consumer blocked, reason checked                                               | `scripts/breaking-change-demo.mjs`                   |
-| Self-hosted Pact Broker + PostgreSQL in Docker Compose                                                                     | `broker/docker-compose.yml`                          |
-| CI: consumer and provider jobs, then the full broker workflow, matrix on the run page                                      | `.github/workflows/contract.yml`                     |
-| Mutation checks: renaming a field in the provider fails verification with the field's name                                 | see "Results"                                        |
+| Topic                                                                                                                      | Where                                                           |
+| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| Pact V4 consumer tests with matchers (`integer`, `decimal`, `uuid`, ISO-instant regex, `eachLike`)                         | `checkout-web/test/pact/productService.pact.test.ts`            |
+| Provider states **with parameters** (`given('a product exists', { id, price, stock })`)                                    | consumer tests + `ProductPactVerificationBase.java`             |
+| Auth in contracts: any Bearer token in the pact, a request filter injects a valid one (and keeps the 401 case without one) | `ProductPactVerificationBase.java`                              |
+| Error contracts: 401, 404, 409 with `available`                                                                            | consumer tests                                                  |
+| Tolerant reader: the consumer copies only the fields it uses                                                               | `checkout-web/src/productClient.ts`                             |
+| Provider verification with JUnit 5 + Spring Boot on a random port                                                          | `product-service/src/test/.../pact/`                            |
+| Verification from the pacts folder (local) or the broker (CI), chosen by one variable                                      | `ProductPactFolderTest`, `ProductPactBrokerTest`                |
+| Consumer version selectors: main branch, deployed/released, matching branch                                                | `ProductPactBrokerTest.java`                                    |
+| **Pending and WIP pacts**: a consumer's new expectation never breaks the provider's build                                  | `ProductPactBrokerTest.java`, breaking demo                     |
+| Publishing, verification results, `can-i-deploy`, `record-deployment`, environments                                        | `scripts/contract-flow.mjs`                                     |
+| Breaking-change demo: provider stays green, consumer blocked, reason checked                                               | `scripts/breaking-change-demo.mjs`                              |
+| Self-hosted Pact Broker + PostgreSQL in Docker Compose                                                                     | `broker/docker-compose.yml`                                     |
+| CI: consumer and provider jobs, then the full broker workflow, matrix on the run page                                      | `.github/workflows/contract.yml`                                |
+| Mutation checks: renaming a field in the provider fails verification with the field's name                                 | see "Results"                                                   |
+| **Message (event) contracts**, Pact V4 asynchronous messages: body matchers and metadata (topic, partition key)            | `warehouse-worker/test/pact/stockEvents.pact.test.ts`           |
+| Message verification runs the provider's real code: a reservation publishes the event, Pact compares the published message | `ProductPactVerificationBase.java` (`@PactVerifyProvider`)      |
+| One provider name for HTTP and message contracts, so `can-i-deploy product-service` checks both consumers                  | `ProductPactVerificationBase.java`, `scripts/contract-flow.mjs` |
 
 ## The contract
 
@@ -60,14 +67,40 @@ checkout-web needs six interactions from product-service:
 The provider returns more fields (`description`, `category`, `createdAt`). The consumer does not use them, so
 they are not in the contract, and product-service may change them freely. That is what "consumer-driven" means.
 
-**Why both services are in this repository:** the tests run against their own copies, started fresh for every run,
+## The event contract
+
+warehouse-worker needs two events from product-service. A message contract has no request: the consumer
+describes the message it can handle, and the provider proves that its code publishes such a message.
+
+| Interaction           | Provider state                                   | Metadata                                   | Body the worker relies on                                                                               |
+| --------------------- | ------------------------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| a StockReserved event | stock is reserved {productId 1, stock 25, qty 2} | `topic` stock.reserved, `key` digits, JSON | `eventId` (UUID), `reservationId` (UUID), `productId`, `quantity` (integers), `expiresAt` (ISO instant) |
+| a StockDepleted event | stock is reserved {productId 1, stock 2, qty 2}  | `topic` stock.depleted, `key` digits, JSON | `eventId` (UUID), `productId` (integer), `occurredAt` (ISO instant)                                     |
+
+- **Consumer side:** the real `WarehouseWorker` handles the example message from the contract (routing by topic,
+  parsing, the pick list or reorder it creates). It reads only these fields (a tolerant reader), so
+  product-service may add others; `StockReserved` also carries `occurredAt`, which the worker does not use and
+  the contract does not list.
+- **Provider side:** for each message interaction Pact calls the `@PactVerifyProvider` method with the same
+  name. It sets up the provider state, reserves stock through the real `ReservationService`, and returns the
+  message the application published: the same factory (`EventMessageFactory`) and JSON mapper as in
+  production build the topic, key and body. Only the transport is replaced (a recording sender instead of the
+  logging one), so the contract is checked on exactly the bytes that would be sent.
+- **The key** (product id) is in the contract because the worker relies on per-product order: a partitioned topic
+  keeps the events of one key in order.
+- **Not here:** the transport itself (a real Kafka with retries, ordering and dead letters). That is tested in
+  [integration-testing-testcontainers](https://github.com/niranjankagri/integration-testing-testcontainers),
+  which checks event schemas inside one service; this project adds what it cannot: a separate consumer, in
+  another language, holding the producer to the fields it relies on before either is deployed.
+
+**Why all services are in this repository:** the tests run against their own copies, started fresh for every run,
 locally and in CI. No shared or hosted environment means no outages, no test data shared between runs, and no change
 somewhere else that breaks these tests; one clone and one command run everything. Both sides of the contract are here,
 so the whole workflow (publish, verify, can-i-deploy) runs without real teams or deployed services.
 
 ## Test cases
 
-Every contract and provider API test starts with its case ID (`[TC-304] reserves stock for a product`, `tc206_...` with `@DisplayName("[TC-206] ...")`). The cases are written out for a manual run against the running provider in [docs/manual-test-cases.md](docs/manual-test-cases.md): provider API TC-201 to TC-207, contract TC-301 to TC-307. Pact interaction descriptions stay unchanged, because they identify the interactions in the pact file and the broker.
+Every contract and provider API test starts with its case ID (`[TC-304] reserves stock for a product`, `tc206_...` with `@DisplayName("[TC-206] ...")`). The cases are written out for a manual run against the running provider in [docs/manual-test-cases.md](docs/manual-test-cases.md): provider API TC-201 to TC-207, provider events TC-208 and TC-209, HTTP contract TC-301 to TC-307, event contract TC-311 and TC-312. Pact interaction descriptions stay unchanged, because they identify the interactions in the pact file and the broker.
 
 ## Project structure
 
@@ -77,12 +110,19 @@ checkout-web/                    CONSUMER (TypeScript, Node 24)
   src/checkout.ts                price a basket (in cents), reserve its stock
   test/pact/                     Pact V4 contract tests (+ the discounts feature for the demo)
   test/unit/                     checkout logic with a fake client
-product-service/                 PROVIDER (Java 17, Spring Boot 4.1, Maven wrapper)
+warehouse-worker/                MESSAGE CONSUMER (TypeScript, Node 24)
+  src/events.ts                  the two events and their parsing (tolerant reader, one error per bad field)
+  src/worker.ts                  routes a message by topic; ignores an event delivered twice
+  src/pickList.ts, reorders.ts   what the events change
+  test/pact/                     Pact V4 message contract tests
+  test/unit/                     validation, duplicates, unknown topics
+product-service/                 PROVIDER (Java 17, Spring Boot 4.2, Maven wrapper)
   src/main/java/.../product      GET /products/{id}, GET /products?ids=&category=
-  src/main/java/.../reservation  POST /products/{id}/reservations
+  src/main/java/.../reservation  POST /products/{id}/reservations; publishes the stock events
+  src/main/java/.../events       StockReserved, StockDepleted, message factory (topic, key, JSON), sender
   src/main/java/.../api          error bodies, Bearer token filter, clock
-  src/test/java/.../pact         Pact verification: base (states, request filter), folder test, broker test
-broker/docker-compose.yml        Pact Broker 2.121 + PostgreSQL 17
+  src/test/java/.../pact         Pact verification (HTTP + messages): base, folder test, broker test
+broker/docker-compose.yml        Pact Broker 2.121 + PostgreSQL 19
 scripts/                         contract-flow.mjs, breaking-change-demo.mjs, summary.mjs, lib.mjs
 .github/workflows/contract.yml   CI
 docs/                            framework design, interview guide, images
@@ -93,7 +133,7 @@ docs/                            framework design, interview guide, images
 Needs Node 24, Java 17+ (`JAVA_HOME` set) and Docker.
 
 ```bash
-npm ci && npm ci --prefix checkout-web
+npm ci && npm ci --prefix checkout-web && npm ci --prefix warehouse-worker
 
 npm run contract        # broker up, consumer tests, publish, provider verification, can-i-deploy, record deployment
 npm run demo:breaking   # after "contract": a consumer feature the provider does not support yet
@@ -106,21 +146,23 @@ Each side on its own (no broker needed):
 
 ```bash
 cd checkout-web && npm test                 # 6 unit + 6 contract tests, writes pacts/checkout-web-product-service.json
-cd product-service && ./mvnw test           # 10 own tests + verification of the pact file in pacts/
+cd warehouse-worker && npm test             # 10 unit + 2 message contract tests, writes pacts/warehouse-worker-product-service.json
+cd product-service && ./mvnw test           # 15 own tests + verification of the pact files in pacts/
 ```
 
 ## The workflow, step by step
 
-1. **Consumer tests** run the real `ProductClient` against Pact's mock server. When they pass, Pact writes the
-   pact file.
-2. **Publish** the pact to the broker with the consumer's version (the git commit) and branch.
-3. **Provider verification**: Spring Boot starts product-service on a random port; for each interaction Pact
-   sets up the provider state, sends the request (with a valid token injected) and compares the answer with the
-   contract; the results go back to the broker with the provider's version and branch.
+1. **Consumer tests** run the real `ProductClient` against Pact's mock server, and the real `WarehouseWorker`
+   on the contract's example messages. When they pass, Pact writes the two pact files.
+2. **Publish** both pacts to the broker with the consumers' version (the git commit) and branch.
+3. **Provider verification**: Spring Boot starts product-service on a random port; for each HTTP interaction
+   Pact sets up the provider state, sends the request (with a valid token injected) and compares the answer with
+   the contract; for each message interaction it sets up the state, runs the code that publishes the event and
+   compares the message. The results go back to the broker with the provider's version and branch.
 4. **can-i-deploy product-service** to production: are all consumers in production compatible with this
    version? Then **record-deployment**.
-5. **can-i-deploy checkout-web** to production: has this version been verified against the provider version in
-   production? Then **record-deployment**.
+5. **can-i-deploy checkout-web** and **warehouse-worker** to production: has this version been verified against
+   the provider version in production? Then **record-deployment** for each.
 
 ## The breaking-change demo
 
@@ -143,32 +185,38 @@ The broker's matrix after both runs: the main version verified and deployed, the
 
 ## Results
 
-- **Consumer:** 12 tests (6 contract, 6 unit), about 3 s.
-- **Provider:** 10 own tests + 6 verified interactions.
+- **checkout-web:** 12 tests (6 contract, 6 unit), about 3 s.
+- **warehouse-worker:** 12 tests (2 message contract, 10 unit), about 2 s.
+- **Provider:** 15 own tests + 8 verified interactions (6 HTTP, 2 messages).
 - **Full workflow locally:** about 35 s with the broker already running.
 - **CI:** all three jobs green, about 1.5 minutes; the run page shows the broker matrix.
 - **Mutation checks** (temporary changes, reverted):
   - renaming `available` in the provider's 409 body fails verification with
     `Actual map is missing the following keys: available`;
-  - the discounts demo fails with `Actual map is missing the following keys: discountPercent`.
+  - the discounts demo fails with `Actual map is missing the following keys: discountPercent`;
+  - renaming `quantity` in `StockReserved` fails with `Actual map is missing the following keys: quantity`;
+  - no longer publishing `StockDepleted` fails with `product-service published nothing on stock.depleted`;
+  - keying events by event id instead of product id fails the metadata: `Expected '<uuid>' to match '^\d+$'`;
+  - writing instants as epoch numbers fails with `$.occurredAt Expected 1797223706.58 to match '<ISO regex>'`.
 
 ## CI
 
 `.github/workflows/contract.yml`, on every push and pull request to `main` and by hand:
 
-1. **Consumer** (lint, typecheck, unit + contract tests, pact file as an artifact) and **Provider**
-   (`./mvnw test` on Temurin 17) in parallel.
+1. **Consumer (checkout-web)** and **Consumer (warehouse-worker)** (lint, typecheck, unit + contract tests, pact
+   file as an artifact) and **Provider** (`./mvnw test` on Temurin 17) in parallel.
 2. **Pact workflow with broker**: Docker Compose broker, `npm run contract`, `npm run demo:breaking`, and the
    broker's matrix as a table on the run's summary page.
 
-The consumer and provider test results are kept as JUnit XML (`junit-consumer`, `junit-provider`), which
+The consumer and provider test results are kept as JUnit XML (`junit-consumer`, `junit-warehouse-worker`,
+`junit-provider`), which
 [Automation Coverage & Quality Intelligence](https://github.com/niranjankagri/automation-coverage-quality-intelligence) collects.
 
 CI also runs every Friday at 22:30 UTC without a code change, so a broken dependency or a change outside the repository shows up within a week. Dependabot proposes dependency and GitHub Actions updates once a month (minor and patch updates grouped, major versions as separate pull requests).
 
 `main` is protected by a ruleset: every change goes through a pull request, and the CI jobs above must pass before it is merged.
 
-In real life the two services live in separate repositories with one long-lived broker. A broker **webhook**
+In real life the three services live in separate repositories with one long-lived broker. A broker **webhook**
 (`contract_requiring_verification_published`) then starts the provider's verification when a changed contract is
 published, and each pipeline runs `can-i-deploy` before its own deployment.
 
@@ -183,7 +231,7 @@ published, and each pipeline runs `can-i-deploy` before its own deployment.
 - **The token**: the consumer cannot know a valid provider token, so the contract allows any Bearer token, and
   the provider's verification replaces it; the interaction without a token keeps none, so its 401 is really
   tested.
-- **One version per commit.** Both services use the git commit as their version; the broker needs a unique,
+- **One version per commit.** All services use the git commit as their version; the broker needs a unique,
   traceable version per build.
 
 More: [docs/framework-design.md](docs/framework-design.md).
@@ -195,12 +243,13 @@ Contract testing and Pact questions, each answered with a pointer to this projec
 
 ## Known limitations
 
-- One consumer; a second consumer (for example a warehouse app) would show the provider verifying several
-  contracts at once.
+- warehouse-worker's events are not sent over a real broker here (a logging sender stands in for Kafka); the
+  contract is checked on the message before the transport. Kafka delivery is covered in
+  integration-testing-testcontainers.
+- No breaking-change demo for the event contract yet; the mutation checks under "Results" show what fails.
 - The broker in CI is new for every run, so pacts are always "pending" there on the first verification; the
   gate is `can-i-deploy`, which is what pipelines rely on anyway.
 - The broker has no authentication (local demo); a shared broker needs basic auth or tokens.
-- No message (event) contracts yet; Pact supports them too.
 
 ## License
 

@@ -12,13 +12,14 @@ Why the project is built the way it is. The README says what it does and how to 
 
 ## 2. The parts
 
-| Part            | Role                                                                    | Tools                                            |
-| --------------- | ----------------------------------------------------------------------- | ------------------------------------------------ |
-| checkout-web    | consumer: a checkout client that prices baskets and reserves stock      | TypeScript, fetch, Pact JS 17 (V4 spec), Vitest  |
-| product-service | provider: product details and stock reservations                        | Java 17, Spring Boot 4.1, Pact JVM 4.7 (JUnit 5) |
-| Pact Broker     | stores pacts, verification results, branches, environments, deployments | pactfoundation/pact-broker 2.121 + PostgreSQL 17 |
-| pact-broker CLI | publish, can-i-deploy, record-deployment, create-environment            | @pact-foundation/pact-cli 18 (native binary)     |
-| scripts         | run the workflow in order, check results                                | Node 24                                          |
+| Part             | Role                                                                     | Tools                                            |
+| ---------------- | ------------------------------------------------------------------------ | ------------------------------------------------ |
+| checkout-web     | HTTP consumer: a checkout client that prices baskets and reserves stock  | TypeScript, fetch, Pact JS 17 (V4 spec), Vitest  |
+| warehouse-worker | message consumer: pick lists and reorders from stock events              | TypeScript, Pact JS 17 (V4 messages), Vitest     |
+| product-service  | provider: product details and stock reservations; publishes stock events | Java 17, Spring Boot 4.2, Pact JVM 4.7 (JUnit 5) |
+| Pact Broker      | stores pacts, verification results, branches, environments, deployments  | pactfoundation/pact-broker 2.121 + PostgreSQL 19 |
+| pact-broker CLI  | publish, can-i-deploy, record-deployment, create-environment             | @pact-foundation/pact-cli 19 (native binary)     |
+| scripts          | run the workflow in order, check results                                 | Node 24                                          |
 
 ## 3. Consumer side
 
@@ -61,7 +62,30 @@ Why the project is built the way it is. The README says what it does and how to 
 - **The provider's own tests stay**: `ProductApiTest` checks behaviour in detail (validation messages, headers,
   data). The contract does not replace them.
 
-## 5. Broker and deployment safety
+## 5. Message (event) contracts
+
+- **Why a second consumer, not a second contract for checkout-web:** events go to services, not to a browser
+  client. warehouse-worker is a separate service in its own folder with its own dependencies; it shares nothing
+  with product-service but the contract, like checkout-web.
+- **Consumer:** `addAsynchronousInteraction().given(...).expectsToReceive(description, builder)` with
+  `withJSONContent` (matchers as for HTTP) and `withMetadata` (topic, key, content type). `executeTest` hands the
+  example message to the real `WarehouseWorker.handle()`; if the worker cannot handle it, no contract is written.
+- **Provider, one name:** the message interactions name the provider `product-service`, like the HTTP ones. One
+  deployable means one pacticipant, so `can-i-deploy product-service` checks both consumers. The verification
+  base sets an `HttpTestTarget` and adds a `MessageTestTarget`; Pact picks the target that supports each
+  interaction. The request filter skips message interactions (their `HttpRequest` is null).
+- **Provider, real code:** each `@PactVerifyProvider("<description>")` method reserves stock through the real
+  `ReservationService`; the event goes through the real `EventMessageFactory` (topic, key, Spring Boot's JSON
+  mapper) to a `RecordingMessageSender` that replaces the logging sender in the test context (`@Primary`). The
+  method returns that message as `MessageAndMetadata`. A hand-built example message would only prove that the
+  test can write JSON.
+- **Provider state with an action:** "stock is reserved" {productId, stock, quantity} stores the product; the
+  message method then reserves. With quantity == stock the reservation takes the last unit, so the same state
+  also gives the `StockDepleted` interaction its event.
+- **Ports and adapters:** `MessageSender` is the transport port. The demo's adapter logs; a Kafka adapter would
+  replace it without changing the contract, because the contract is checked on the `EventMessage`.
+
+## 6. Broker and deployment safety
 
 - **Versions** are the git commit; **branches** come from git (or from the CI context, where git is on a
   detached HEAD).
@@ -74,7 +98,7 @@ Why the project is built the way it is. The README says what it does and how to 
   the command fail; the script asks the broker that the feature version's verification failed, and only then
   counts the demo as passed. (This check exists because the first version of the demo did count such a "no".)
 
-## 6. Local and CI
+## 7. Local and CI
 
 - `npm run contract` and `npm run demo:breaking` run the same steps as CI, so a CI failure can be reproduced
   with one command.
@@ -85,11 +109,12 @@ Why the project is built the way it is. The README says what it does and how to 
 - The broker health check uses `127.0.0.1`: in the Alpine image `localhost` resolves to IPv6, where the broker
   does not listen.
 
-## 7. What a real setup adds
+## 8. What a real setup adds
 
 - Separate repositories and pipelines per service, one long-lived broker with authentication.
 - A webhook on `contract_requiring_verification_published` that runs the provider verification for exactly the
   changed contract.
 - `can-i-deploy` with `--retry-while-unknown` in deployment pipelines, while a verification is still running.
-- Message pacts for asynchronous events (Kafka, queues).
+- A real transport behind the message contracts (a Kafka sender and listener) and a breaking-change demo for an
+  event.
 - Bi-directional contracts (PactFlow) when the provider already has an OpenAPI spec and its own tests.

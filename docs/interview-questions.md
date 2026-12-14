@@ -5,8 +5,8 @@ automation interviews. Each answer has a short explanation and, where useful, an
 **In the project** pointer to where this repository does it (or why it does not). Links go to
 [github.com/niranjankagri/pact-contract-testing](https://github.com/niranjankagri/pact-contract-testing).
 
-Versions: Pact JS 17 (Pact specification V4), Pact JVM 4.7 (JUnit 5), Pact Broker 2.121, pact-broker CLI 18,
-Spring Boot 4.1, Java 17, Node 24.
+Versions: Pact JS 17 (Pact specification V4), Pact JVM 4.7 (JUnit 5), Pact Broker 2.121, pact-broker CLI 19,
+Spring Boot 4.2, Java 17, Node 24.
 
 ## Contents
 
@@ -202,9 +202,45 @@ exactly what the contract says.
 ### Q21. What are message pacts?
 
 Contracts for asynchronous messages (events on Kafka, queues): the consumer describes the message it can
-handle, the provider proves it produces such a message. No HTTP involved.
+handle, the provider proves it produces such a message. No HTTP and no mock server: the consumer test hands the
+example message to its handler; the provider verification calls a method that produces the message and Pact
+compares body and metadata. The transport is not part of the contract, so the same pact works for Kafka, SQS or
+RabbitMQ.
 
-**In the project:** not included (listed under limitations).
+```ts
+await pact
+  .addAsynchronousInteraction()
+  .given("stock is reserved", { productId: 1, stock: 25, quantity: 2 })
+  .expectsToReceive("a StockReserved event", (builder) => {
+    builder
+      .withJSONContent({
+        eventId: uuid(),
+        productId: integer(1),
+        quantity: integer(2),
+        expiresAt: isoInstant("..."),
+      })
+      .withMetadata({
+        topic: "stock.reserved",
+        key: regex(/^\d+$/, "1"),
+        contentType: "application/json",
+      });
+  })
+  .executeTest(async (message) => {
+    worker.handle(incoming(message));
+  });
+```
+
+```java
+@PactVerifyProvider("a StockReserved event")
+MessageAndMetadata stockReservedEvent() {
+    reservations.reserve(productId, quantity);               // the real service publishes the event
+    EventMessage m = sentEvents.lastOn("stock.reserved");    // recorded instead of sent
+    return new MessageAndMetadata(m.payload(), Map.of("topic", m.topic(), "key", m.key(), "contentType", m.contentType()));
+}
+```
+
+**In the project:** warehouse-worker's `stockEvents.pact.test.ts` (two events) and the `@PactVerifyProvider`
+methods in `ProductPactVerificationBase.java`. Test cases TC-311 and TC-312.
 
 ### Q22. What is a Pact plugin?
 
@@ -625,20 +661,24 @@ Playwright) and performance (k6) projects.
 
 ### Q75. Describe this project in two minutes.
 
-"Two services in two languages: a TypeScript checkout client and a Java Spring Boot product API. The consumer's
-Pact tests run its real HTTP client against Pact's mock server and write six interactions, including 401, 404
-and 409, with matchers and parameterised provider states. The provider verifies them with JUnit 5 against the
-real Spring Boot app, with a request filter for the token. Contracts and results go through a self-hosted Pact
-Broker; the pipeline runs can-i-deploy and records deployments. A demo shows a consumer feature branch whose
-contract the provider does not meet yet: the provider build stays green thanks to pending pacts, while
-can-i-deploy blocks the consumer. Everything runs with one command and in GitHub Actions."
+"Three services in two languages: a TypeScript checkout client, a TypeScript warehouse worker and a Java Spring
+Boot product API. The checkout client's Pact tests run its real HTTP client against Pact's mock server and write
+six interactions, including 401, 404 and 409, with matchers and parameterised provider states. The provider
+verifies them with JUnit 5 against the real Spring Boot app, with a request filter for the token. Contracts and
+results go through a self-hosted Pact Broker; the pipeline runs can-i-deploy and records deployments. A demo shows
+a consumer feature branch whose contract the provider does not meet yet: the provider build stays green thanks to
+pending pacts, while can-i-deploy blocks the consumer. A second consumer, a TypeScript warehouse worker, has a
+message contract for two stock events: the provider's verification runs the real reservation code and checks the
+event it publishes, body and metadata (topic, partition key), so can-i-deploy covers HTTP and events. Everything
+runs with one command and in GitHub Actions."
 
 **In the project:** README.
 
 ### Q76. What would you add next?
 
-A second consumer, message pacts for an event, a broker webhook to a provider pipeline, `can-i-merge` on pull
-requests, broker authentication, and a provider with a real database via Testcontainers.
+A real Kafka transport behind the message contracts, a breaking-change demo for an event, a broker webhook to a
+provider pipeline, `can-i-merge` on pull requests, broker authentication, and a provider with a real database via
+Testcontainers. (The second consumer and message pacts were added in December 2026: warehouse-worker.)
 
 **In the project:** "Known limitations" in the README and design doc section 7.
 
@@ -655,6 +695,8 @@ requests, broker authentication, and a provider with a real database via Testcon
 | provider test        | `@Provider`, `@PactBroker` or `@PactFolder`, `@TestTemplate` + `PactVerificationInvocationContextProvider`              |
 | provider state       | `@State("a product exists") void s(Map<String, Object> params)`                                                         |
 | request filter       | change the `HttpRequest` in the `@TestTemplate` method before `verifyInteraction()`                                     |
+| message consumer     | `pact.addAsynchronousInteraction().given(...).expectsToReceive(desc, b => b.withJSONContent(...).withMetadata(...))`    |
+| message provider     | `context.addAdditionalTarget(new MessageTestTarget(...))` + `@PactVerifyProvider(desc)` returning `MessageAndMetadata`  |
 | selectors            | `new SelectorBuilder().mainBranch().deployedOrReleased().matchingBranch()`                                              |
 | pending / WIP        | `enablePendingPacts = "true"`, `includeWipPactsSince = "<date>"`                                                        |
 | publish              | `pact-broker publish pacts --consumer-app-version <sha> --branch <branch>`                                              |

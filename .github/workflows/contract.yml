@@ -1,5 +1,6 @@
 # Contract testing pipeline:
-#   1. consumer checks (lint, types, unit + contract tests) and provider tests run in parallel
+#   1. the two consumers' checks (lint, types, unit + contract tests) and the provider tests run in parallel:
+#      checkout-web has an HTTP contract, warehouse-worker a message (event) contract
 #   2. the contract job runs the whole Pact workflow against a fresh Pact Broker (Docker Compose):
 #      publish -> provider verification with results -> can-i-deploy -> record-deployment,
 #      then the breaking-change demo (can-i-deploy must say no), and writes the broker's matrix to the summary.
@@ -63,6 +64,41 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  warehouse:
+    name: Consumer (warehouse-worker)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: warehouse-worker
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: warehouse-worker/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - name: Unit and message contract tests (writes the pact file, and JUnit XML)
+        run: npm test -- --reporter=default --reporter=junit --outputFile.junit=test-results/junit.xml
+      - name: Keep the pact file
+        uses: actions/upload-artifact@v7
+        with:
+          name: pact-file-warehouse-worker
+          path: pacts/
+          retention-days: 14
+      # JUnit XML only, as its own artifact: the CI results collection of
+      # automation-coverage-quality-intelligence imports it (config/producers.toml there)
+      - name: Keep the JUnit results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-warehouse-worker
+          path: warehouse-worker/test-results/junit.xml
+          if-no-files-found: warn
+          retention-days: 30
+
   provider:
     name: Provider (product-service)
     runs-on: ubuntu-latest
@@ -76,7 +112,7 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: maven
-      # Unit and HTTP tests. The Pact folder test finds no pacts here and passes with a note;
+      # Unit, HTTP and event tests. The Pact folder test finds no pacts here and passes with a note;
       # the real verification runs in the contract job.
       - run: ./mvnw -B test
       # JUnit XML only, as its own artifact: the CI results collection of
@@ -92,7 +128,7 @@ jobs:
 
   contract:
     name: Pact workflow with broker
-    needs: [consumer, provider]
+    needs: [consumer, warehouse, provider]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -107,15 +143,17 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             checkout-web/package-lock.json
+            warehouse-worker/package-lock.json
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
           cache: maven
-      - name: Install the Pact CLI and the consumer
+      - name: Install the Pact CLI and the consumers
         run: |
           npm ci
           npm ci --prefix checkout-web
+          npm ci --prefix warehouse-worker
       - name: Contract workflow (broker up, test, publish, verify, can-i-deploy, record deployment)
         run: npm run contract
       - name: Breaking-change demo (can-i-deploy must say no)
