@@ -35,6 +35,11 @@
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-actuator</artifactId>
     </dependency>
+    <!-- The optional Kafka transport for the stock events (profile "kafka"; the default transport only logs). -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-kafka</artifactId>
+    </dependency>
 
     <!-- Tests: unit and web-layer tests, plus the Pact provider verification (JUnit 5 extension). -->
     <dependency>

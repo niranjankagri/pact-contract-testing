@@ -9,8 +9,10 @@ leads straight to the case below.
 |---|---|---|
 | TC-201 to TC-207 | product-service REST API (provider) | `product-service/.../ProductApiTest.java` |
 | TC-208, TC-209 | product-service stock events: topic, key, JSON (provider) | `product-service/.../events/EventMessageFactoryTest.java` |
+| TC-210 to TC-212 | product-service Kafka transport (provider) | `product-service/.../events/KafkaMessageSenderTest.java` |
 | TC-301 to TC-307 | Contract checkout-web → product-service (consumer expectations) | `checkout-web/test/pact/*.pact.test.ts`, verified against the provider by `ProductPactFolderTest` / `ProductPactBrokerTest` |
 | TC-311 to TC-313 | Event contract product-service → warehouse-worker (message consumer expectations) | `warehouse-worker/test/pact/*.pact.test.ts`, verified by the same provider tests |
+| TC-401 to TC-404 | Optional Kafka end-to-end flow product-service → Kafka → warehouse-worker | `warehouse-worker/test/e2e/kafkaFlow.e2e.test.ts` (`npm run e2e:kafka`) |
 
 The Pact interaction descriptions (`uponReceiving(...)`, `expectsToReceive(...)`) are **not** renamed: they identify each
 interaction in the pact file and in the broker, so a new description would look like a new contract.
@@ -117,6 +119,64 @@ read the log line `event topic=... key=... payload=...`.
 | 1 | Reserve all remaining units of product 2 (its `stock` from `GET /products/2`) | `201` |
 | 2 | Read the service log | `stock.reserved` first, then `event topic=stock.depleted key=2` with a payload of exactly `eventId`, `occurredAt`, `productId` |
 | 3 | Reserve 1 more unit of product 2 | `409`; no new event line |
+
+## Provider Kafka transport (`KafkaMessageSenderTest`)
+
+Start Kafka (`docker compose -f kafka/docker-compose.yml up -d --wait`), create the topics (the end-to-end test
+does it, or any Kafka admin tool), and run product-service with `-Dspring-boot.run.profiles=kafka`.
+
+### TC-210 Kafka record: topic, product id as key, JSON value, content type header
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | `POST /products/1/reservations` `{"quantity":1}` with a token | `201` |
+| 2 | Read the service log | `event sent topic=stock.reserved key=1 partition=<n> offset=<n>` |
+| 3 | Read the record from `stock.reserved` with a Kafka consumer tool | key `1`, header `contentType: application/json`, value the TC-208 JSON |
+
+### TC-211 A send the broker does not confirm fails the publish
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Stop Kafka, then `POST /products/1/reservations` `{"quantity":1}` | after about 10 s an error; the log names `Could not publish event to stock.reserved (key 1)` |
+
+### TC-212 The log transport is the default
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Run product-service without the `kafka` profile and reserve | an `event topic=...` log line, no Kafka connection |
+
+## Kafka end-to-end flow (`warehouse-worker/test/e2e`, optional)
+
+`npm run e2e:kafka` runs these automatically: Kafka, product-service with the `kafka` profile, then the worker's
+consumer in a new consumer group. Products as in the demo catalogue (product 2 has 4 in stock).
+
+### TC-401 A reservation reaches the pick list over Kafka
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Reserve 2 units of product 1 through the HTTP API | `201` with a `reservationId` |
+| 2 | Wait for the worker's delivery | one record on `stock.reserved`, key `1`, content type `application/json`, outcome `applied` |
+| 3 | Read the pick list | a line with that `reservationId`, product 1, quantity 2, pick by the reservation's `expiresAt` |
+
+### TC-402 Taking the last units publishes StockReserved and StockDepleted
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Reserve all 4 units of product 2 | `201` |
+| 2 | Wait for the deliveries | `stock.reserved` and `stock.depleted`, both with key `2`, both `applied`; a reorder for product 2 |
+
+### TC-403 One product's events share a partition and keep their order
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Reserve 1 unit of product 3, three times | three `201` answers |
+| 2 | Compare the three `stock.reserved` deliveries with key `3` | one partition, rising offsets; the pick list has the three reservations in the order they were made |
+
+### TC-404 Nothing rejected or delivered twice
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | After TC-401 to TC-403, list the outcomes | every delivery `applied`; none `rejected` or `duplicate` |
 
 ## Contract (`checkout-web/test/pact`)
 

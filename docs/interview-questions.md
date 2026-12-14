@@ -16,7 +16,7 @@ Spring Boot 4.2, Java 17, Node 24.
 4. [The provider side](#4-the-provider-side) (Q33-Q44)
 5. [Pact Broker and deployment safety](#5-pact-broker-and-deployment-safety) (Q45-Q60)
 6. [CI/CD and team process](#6-cicd-and-team-process) (Q61-Q67)
-7. [Scenarios and pitfalls](#7-scenarios-and-pitfalls) (Q68-Q77)
+7. [Scenarios and pitfalls](#7-scenarios-and-pitfalls) (Q68-Q78)
 8. [Quick reference](#8-quick-reference)
 
 ---
@@ -64,7 +64,7 @@ Provider-driven (for example Spring Cloud Contract, or an OpenAPI spec): the pro
 consumers test against stubs of it. Consumer-driven (Pact): each consumer states what it needs. Provider-driven
 fits public APIs with unknown consumers; consumer-driven fits internal services with known consumers.
 
-**In the project:** consumer-driven with Pact; design doc section 7 mentions bi-directional contracts.
+**In the project:** consumer-driven with Pact; design doc section 9 mentions bi-directional contracts.
 
 ### Q6. Is contract testing the same as schema validation?
 
@@ -674,7 +674,21 @@ StockReserved (TC-313 replaces TC-311); the verification fails with
 `Actual map is missing the following keys: pickZone`, and the script checks that can-i-deploy said no for that
 reason.
 
-### Q76. Describe this project in two minutes.
+### Q76. The message contract passes. Why also test over a real Kafka broker?
+
+The contract checks the message before the transport: the fields, the topic name and the key's format. It cannot
+see what the transport does with it: whether the producer really sets the record key, sends the content-type
+header, whether the topics exist with the partitions you expect, whether the consumer group receives the record
+and the worker applies it, and whether one key's events keep their order. An end-to-end flow over a real broker
+checks exactly that, and nothing more; the field checks stay in the contract, where a failure names the field.
+Keep the flow optional: the contract is the gate, because it runs without a broker and fails with a precise
+reason.
+
+**In the project:** `npm run e2e:kafka`: Kafka in Docker, product-service with the `kafka` profile
+(`KafkaMessageSender`), warehouse-worker's `KafkaTransport` in `test/e2e/kafkaFlow.e2e.test.ts` (TC-401 to
+TC-404). Removing the content-type header gets every record rejected; a random key makes the flow time out.
+
+### Q77. Describe this project in two minutes.
 
 "Three services in two languages: a TypeScript checkout client, a TypeScript warehouse worker and a Java Spring
 Boot product API. The checkout client's Pact tests run its real HTTP client against Pact's mock server and write
@@ -685,17 +699,20 @@ a consumer feature branch whose contract the provider does not meet yet: the pro
 pending pacts, while can-i-deploy blocks the consumer. A second consumer, a TypeScript warehouse worker, has a
 message contract for two stock events: the provider's verification runs the real reservation code and checks the
 event it publishes, body and metadata (topic, partition key), so can-i-deploy covers HTTP and events; a second
-demo shows a breaking event change blocked the same way. Everything runs with one command and in GitHub Actions."
+demo shows a breaking event change blocked the same way. An optional flow sends the same events through a real Kafka
+broker to the worker, checking key, header, ordering and delivery. Everything runs with one command and in GitHub
+Actions."
 
 **In the project:** README.
 
-### Q77. What would you add next?
+### Q78. What would you add next?
 
-A real Kafka transport behind the message contracts, a broker webhook to a provider pipeline, `can-i-merge` on
+An outbox and a dead-letter topic around the Kafka flow, a broker webhook to a provider pipeline, `can-i-merge` on
 pull requests, broker authentication, and a provider with a real database via Testcontainers. (The second consumer
-and message pacts were added in December 2026: warehouse-worker, with a breaking-change demo for an event.)
+and message pacts were added in December 2026: warehouse-worker, with a breaking-change demo for an event and an
+optional Kafka end-to-end flow.)
 
-**In the project:** "Known limitations" in the README and design doc section 7.
+**In the project:** "Known limitations" in the README and design doc section 9.
 
 ---
 
