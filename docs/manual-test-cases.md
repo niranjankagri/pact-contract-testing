@@ -8,11 +8,13 @@ leads straight to the case below.
 | ID range | Area | Automated in |
 |---|---|---|
 | TC-201 to TC-207 | product-service REST API (provider) | `product-service/.../ProductApiTest.java` |
+| TC-208, TC-209 | product-service stock events: topic, key, JSON (provider) | `product-service/.../events/EventMessageFactoryTest.java` |
 | TC-301 to TC-307 | Contract checkout-web → product-service (consumer expectations) | `checkout-web/test/pact/*.pact.test.ts`, verified against the provider by `ProductPactFolderTest` / `ProductPactBrokerTest` |
+| TC-311, TC-312 | Event contract product-service → warehouse-worker (message consumer expectations) | `warehouse-worker/test/pact/stockEvents.pact.test.ts`, verified by the same provider tests |
 
-The Pact interaction descriptions (`uponReceiving(...)`) are **not** renamed: they identify each
+The Pact interaction descriptions (`uponReceiving(...)`, `expectsToReceive(...)`) are **not** renamed: they identify each
 interaction in the pact file and in the broker, so a new description would look like a new contract.
-Not listed: unit tests (`checkout-web/test/unit`, `ReservationServiceTest`).
+Not listed: unit tests (`checkout-web/test/unit`, `warehouse-worker/test/unit`, `ReservationServiceTest`).
 
 ## Setup
 
@@ -34,6 +36,8 @@ Not listed: unit tests (`checkout-web/test/unit`, `ReservationServiceTest`).
 | TC-205 | An invalid reservation body is 400 | API / Negative | Medium |
 | TC-206 | Reserving more than the stock is 409 with the available units | API / Negative | High |
 | TC-207 | The health endpoint needs no token | API | Low |
+| TC-208 | StockReserved goes to stock.reserved, keyed by product, with ISO-8601 instants | Events | High |
+| TC-209 | StockDepleted goes to stock.depleted with only id, time and product | Events | Medium |
 | TC-301 | Contract: get one product | Contract | High |
 | TC-302 | Contract: 404 for a product that does not exist | Contract | High |
 | TC-303 | Contract: several products by id in one request | Contract | Medium |
@@ -41,6 +45,8 @@ Not listed: unit tests (`checkout-web/test/unit`, `ReservationServiceTest`).
 | TC-305 | Contract: 409 with the available stock when there is not enough | Contract | High |
 | TC-306 | Contract: 401 without a token | Contract / Security | High |
 | TC-307 | Contract (feature in progress): product discount | Contract | Low |
+| TC-311 | Event contract: a StockReserved event puts the units on the pick list | Contract / Events | High |
+| TC-312 | Event contract: a StockDepleted event reorders the product | Contract / Events | High |
 
 ---
 
@@ -90,6 +96,26 @@ Not listed: unit tests (`checkout-web/test/unit`, `ReservationServiceTest`).
 | # | Step | Expected result |
 |---|---|---|
 | 1 | `GET /actuator/health` without a token | `200` |
+
+## Provider events (`EventMessageFactoryTest`)
+
+The service logs every event it publishes (`LoggingMessageSender`): run it, reserve stock and
+read the log line `event topic=... key=... payload=...`.
+
+### TC-208 StockReserved goes to stock.reserved, keyed by product, with ISO-8601 instants
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | `POST /products/2/reservations` `{"quantity":1}` with a token | `201` |
+| 2 | Read the service log | One line `event topic=stock.reserved key=2`; the payload has exactly `eventId`, `occurredAt`, `reservationId` (the same as in the 201 answer), `productId` `2`, `quantity` `1`, `expiresAt` (the same as in the 201 answer); both instants as text ending in `Z` |
+
+### TC-209 StockDepleted goes to stock.depleted with only id, time and product
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Reserve all remaining units of product 2 (its `stock` from `GET /products/2`) | `201` |
+| 2 | Read the service log | `stock.reserved` first, then `event topic=stock.depleted key=2` with a payload of exactly `eventId`, `occurredAt`, `productId` |
+| 3 | Reserve 1 more unit of product 2 | `409`; no new event line |
 
 ## Contract (`checkout-web/test/pact`)
 
@@ -155,3 +181,27 @@ Runs only in the breaking-change demo (`PACT_DISCOUNTS=1`, `scripts/breaking-cha
 | Request | `GET /products/1` with a token |
 | Expected by checkout-web | `200`; `id` (integer) and `discountPercent` (decimal, e.g. 10.5) |
 | Today | product-service sends no `discountPercent`, so verification fails and `can-i-deploy` stops checkout-web from deploying: this is the expected outcome until the provider supports discounts |
+
+## Event contract (`warehouse-worker/test/pact`)
+
+A message case has no request: the provider state is set up, the provider does what publishes the event, and
+the published message must match what warehouse-worker relies on. By hand: set up the state with the API, reserve,
+and compare the logged message (TC-208) with the table.
+
+### TC-311 Event contract: a StockReserved event puts the units on the pick list
+
+| Field | Value |
+|---|---|
+| Provider state | stock is reserved (product 1, stock 25, quantity 2) |
+| Action | reserve 2 units of product 1 |
+| Expected metadata | `topic` `stock.reserved`, `key` digits only (the product id), `contentType` `application/json` |
+| Expected body | `eventId`, `reservationId` (UUIDs), `productId`, `quantity` (integers), `expiresAt` (ISO instant, UTC); warehouse-worker adds one pick line for the reservation, pick by `expiresAt` |
+
+### TC-312 Event contract: a StockDepleted event reorders the product
+
+| Field | Value |
+|---|---|
+| Provider state | stock is reserved (product 1, stock 2, quantity 2) |
+| Action | reserve 2 units of product 1: the last ones |
+| Expected metadata | `topic` `stock.depleted`, `key` digits only, `contentType` `application/json` |
+| Expected body | `eventId` (UUID), `productId` (integer), `occurredAt` (ISO instant, UTC); warehouse-worker opens one reorder for product 1 |

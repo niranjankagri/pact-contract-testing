@@ -33,7 +33,15 @@ step(`1. Consumer on ${FEATURE_BRANCH}: tests including the new discount expecta
 run('npm', ['test'], { cwd: path.join(ROOT, 'checkout-web'), env: { PACT_DISCOUNTS: '1' } });
 
 step('2. Publish the feature-branch contract');
-pactBroker(['publish', 'pacts', '--consumer-app-version', consumerVersion, '--branch', FEATURE_BRANCH]);
+// Only checkout-web's contract: warehouse-worker is not part of this feature branch.
+pactBroker([
+  'publish',
+  'pacts/checkout-web-product-service.json',
+  '--consumer-app-version',
+  consumerVersion,
+  '--branch',
+  FEATURE_BRANCH,
+]);
 
 step('3. Provider build on main verifies it as a pending (WIP) pact: fails, but does not break the build');
 mavenProvider(['test'], {
