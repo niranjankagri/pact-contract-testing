@@ -16,7 +16,7 @@ Spring Boot 4.2, Java 17, Node 24.
 4. [The provider side](#4-the-provider-side) (Q33-Q44)
 5. [Pact Broker and deployment safety](#5-pact-broker-and-deployment-safety) (Q45-Q60)
 6. [CI/CD and team process](#6-cicd-and-team-process) (Q61-Q67)
-7. [Scenarios and pitfalls](#7-scenarios-and-pitfalls) (Q68-Q76)
+7. [Scenarios and pitfalls](#7-scenarios-and-pitfalls) (Q68-Q77)
 8. [Quick reference](#8-quick-reference)
 
 ---
@@ -577,7 +577,8 @@ The consumer adds the expectation on a feature branch and publishes; the provide
 but not breaking its build); the provider implements the field and its verification passes; then the consumer's
 `can-i-deploy` says yes and it can merge and deploy.
 
-**In the project:** the first half is the breaking-change demo.
+**In the project:** the first half is the breaking-change demo, for an HTTP field (`demo:breaking`) and for an
+event field (`demo:breaking:event`).
 
 ### Q65. The provider wants to remove a field. How do they know if it is safe?
 
@@ -591,7 +592,8 @@ field, verification fails with the consumer's name. If nobody uses it, it passes
 A script that runs the steps in order with one version per commit, and a broker in Docker. In a real system each
 service has its own repository and pipeline.
 
-**In the project:** `npm run contract`, `npm run demo:breaking`, `.github/workflows/contract.yml`.
+**In the project:** `npm run contract`, `npm run demo:breaking`, `npm run demo:breaking:event`,
+`.github/workflows/contract.yml`.
 
 ### Q67. How does the broker start in CI?
 
@@ -659,7 +661,20 @@ and checks of non-HTTP integration details (timeouts, retries, circuit breakers)
 **In the project:** the provider keeps `ProductApiTest`; my portfolio has separate end-to-end (Cypress,
 Playwright) and performance (k6) projects.
 
-### Q75. Describe this project in two minutes.
+### Q75. How do you show that a breaking change to an event is caught?
+
+The same way as for HTTP: the consumer changes its expectation of the message on a feature branch and publishes
+the pact; the provider's verification produces the real message and compares it, so a missing field fails (as a
+pending pact, so the provider's build stays green); `can-i-deploy` for the consumer's feature version says no. Keep
+the message description the same: the provider finds the code that publishes a message by its description, and a
+new description fails for a missing method instead of the missing field.
+
+**In the project:** `npm run demo:breaking:event`: on `feature/pick-zones` warehouse-worker expects `pickZone` in
+StockReserved (TC-313 replaces TC-311); the verification fails with
+`Actual map is missing the following keys: pickZone`, and the script checks that can-i-deploy said no for that
+reason.
+
+### Q76. Describe this project in two minutes.
 
 "Three services in two languages: a TypeScript checkout client, a TypeScript warehouse worker and a Java Spring
 Boot product API. The checkout client's Pact tests run its real HTTP client against Pact's mock server and write
@@ -669,16 +684,16 @@ results go through a self-hosted Pact Broker; the pipeline runs can-i-deploy and
 a consumer feature branch whose contract the provider does not meet yet: the provider build stays green thanks to
 pending pacts, while can-i-deploy blocks the consumer. A second consumer, a TypeScript warehouse worker, has a
 message contract for two stock events: the provider's verification runs the real reservation code and checks the
-event it publishes, body and metadata (topic, partition key), so can-i-deploy covers HTTP and events. Everything
-runs with one command and in GitHub Actions."
+event it publishes, body and metadata (topic, partition key), so can-i-deploy covers HTTP and events; a second
+demo shows a breaking event change blocked the same way. Everything runs with one command and in GitHub Actions."
 
 **In the project:** README.
 
-### Q76. What would you add next?
+### Q77. What would you add next?
 
-A real Kafka transport behind the message contracts, a breaking-change demo for an event, a broker webhook to a
-provider pipeline, `can-i-merge` on pull requests, broker authentication, and a provider with a real database via
-Testcontainers. (The second consumer and message pacts were added in December 2026: warehouse-worker.)
+A real Kafka transport behind the message contracts, a broker webhook to a provider pipeline, `can-i-merge` on
+pull requests, broker authentication, and a provider with a real database via Testcontainers. (The second consumer
+and message pacts were added in December 2026: warehouse-worker, with a breaking-change demo for an event.)
 
 **In the project:** "Known limitations" in the README and design doc section 7.
 

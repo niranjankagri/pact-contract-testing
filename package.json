@@ -11,7 +11,8 @@
     "broker:up": "docker compose -f broker/docker-compose.yml up -d --wait",
     "broker:down": "docker compose -f broker/docker-compose.yml down -v",
     "contract": "node scripts/contract-flow.mjs",
-    "demo:breaking": "node scripts/breaking-change-demo.mjs"
+    "demo:breaking": "node scripts/breaking-change-demo.mjs http",
+    "demo:breaking:event": "node scripts/breaking-change-demo.mjs event"
   },
   "author": "Niranjan Kumar Agri",
   "license": "MIT",

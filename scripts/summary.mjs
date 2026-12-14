@@ -36,6 +36,6 @@ const lines = [
   '|---|---|---|---|---|',
   ...rows,
   '',
-  'The ❌ row is the breaking-change demo: a checkout-web feature branch that expects a field the provider does not send yet. Its can-i-deploy says no; the provider build stays green because the pact is pending.',
+  'The ❌ rows are the breaking-change demos: a checkout-web feature branch that expects a response field and a warehouse-worker feature branch that expects an event field, both of which the provider does not send yet. Their can-i-deploy says no; the provider build stays green because the pacts are pending.',
 ];
 console.log(lines.join('\n'));

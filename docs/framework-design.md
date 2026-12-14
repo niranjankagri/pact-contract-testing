@@ -94,13 +94,17 @@ Why the project is built the way it is. The README says what it does and how to 
   partners recorded in that environment, is there a successful verification? Order matters on the first
   deployment: provider first (no consumers in production yet), then consumer.
 - **record-deployment** after each deployment, so the next `can-i-deploy` checks against what really runs.
+- **One demo script, two scenarios** (`http`, `event`): only the consumer, its branch and the feature flag
+  differ, so the HTTP and the event contract are shown to be blocked the same way. In the event scenario the
+  feature test replaces TC-311 under the same description, because the provider maps a message description to
+  the method that publishes it; a new description would fail for a missing method, not for the missing field.
 - **The breaking-change demo checks the reason**: a "no" because the environment does not exist would also make
   the command fail; the script asks the broker that the feature version's verification failed, and only then
   counts the demo as passed. (This check exists because the first version of the demo did count such a "no".)
 
 ## 7. Local and CI
 
-- `npm run contract` and `npm run demo:breaking` run the same steps as CI, so a CI failure can be reproduced
+- `npm run contract`, `npm run demo:breaking` and `npm run demo:breaking:event` run the same steps as CI, so a CI failure can be reproduced
   with one command.
 - The scripts start the Maven wrapper by full path: `cmd.exe` does not search the current folder when
   `NoDefaultCurrentDirectoryInExePath` is set. On Linux the path is passed without quotes (no shell).
@@ -115,6 +119,5 @@ Why the project is built the way it is. The README says what it does and how to 
 - A webhook on `contract_requiring_verification_published` that runs the provider verification for exactly the
   changed contract.
 - `can-i-deploy` with `--retry-while-unknown` in deployment pipelines, while a verification is still running.
-- A real transport behind the message contracts (a Kafka sender and listener) and a breaking-change demo for an
-  event.
+- A real transport behind the message contracts (a Kafka sender and listener).
 - Bi-directional contracts (PactFlow) when the provider already has an OpenAPI spec and its own tests.
