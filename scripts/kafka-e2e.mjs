@@ -4,7 +4,8 @@
 //   2. product-service started with the "kafka" profile: its reservations publish to Kafka (KafkaMessageSender)
 //   3. warehouse-worker's end-to-end tests (test/e2e): create the topics, consume with the real KafkaTransport,
 //      reserve stock through product-service's HTTP API, and check topic, key, content type, delivery, ordering
-//      and what the worker did with each event
+//      and what the worker did with each event; then a Kafka outage: stop the broker, check the reservation is
+//      refused cleanly (503, no stock held), start it again, check both services recover and nothing refused arrives
 //   4. product-service stopped and Kafka removed (KEEP_KAFKA=1 keeps Kafka running)
 //
 // Not part of `npm run contract`: the Pact workflow checks the message before the transport and needs no broker.
@@ -14,7 +15,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { IS_WINDOWS, ROOT, run, step } from './lib.mjs';
 
-const KAFKA = ['compose', '-f', 'kafka/docker-compose.yml'];
+const COMPOSE_FILE = path.join(ROOT, 'kafka', 'docker-compose.yml');
+const KAFKA = ['compose', '-f', COMPOSE_FILE];
 const PORT = process.env.PRODUCT_SERVICE_PORT ?? '8080';
 const PRODUCT_SERVICE_URL = `http://localhost:${PORT}`;
 const PROVIDER_DIR = path.join(ROOT, 'product-service');
@@ -85,10 +87,11 @@ try {
   provider = startProductService();
   await waitUntilHealthy(provider);
 
-  step('3. warehouse-worker: end-to-end tests over Kafka');
+  step('3. warehouse-worker: end-to-end tests over Kafka, then an outage and the recovery');
   run('npm', ['run', 'test:e2e', '--', ...process.argv.slice(2)], {
     cwd: path.join(ROOT, 'warehouse-worker'),
-    env: { KAFKA_BOOTSTRAP_SERVERS: 'localhost:9092', PRODUCT_SERVICE_URL },
+    // KAFKA_COMPOSE_FILE lets the outage test stop and start this broker (and only this one).
+    env: { KAFKA_BOOTSTRAP_SERVERS: 'localhost:9092', PRODUCT_SERVICE_URL, KAFKA_COMPOSE_FILE: COMPOSE_FILE },
   });
 } catch (error) {
   failed = true;

@@ -5,7 +5,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     include: ['test/e2e/**/*.e2e.test.ts'],
-    // The tests share one consumer and build on each other's data: run them in order, in one file.
+    // Tests in a file build on each other, and the outage test stops the broker: one file at a time, in order.
     fileParallelism: false,
     sequence: { concurrent: false },
     // Joining a consumer group and waiting for deliveries takes seconds, not milliseconds.

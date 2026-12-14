@@ -48,7 +48,7 @@ Each side tests alone, in seconds, and a breaking change is caught in the build 
 | CI: consumer and provider jobs, then the full broker workflow, matrix on the run page                                         | `.github/workflows/contract.yml`                                |
 | Mutation checks: renaming a field in the provider fails verification with the field's name                                    | see "Results"                                                   |
 | **Message (event) contracts**, Pact V4 asynchronous messages: body matchers and metadata (topic, partition key)               | `warehouse-worker/test/pact/stockEvents.pact.test.ts`           |
-| Optional **Kafka end-to-end flow**: product-service publishes to a real broker, warehouse-worker consumes (topic, key, order) | `scripts/kafka-e2e.mjs`, `warehouse-worker/test/e2e/`           |
+| Optional **Kafka end-to-end flow**: product-service publishes to a real broker, warehouse-worker consumes (topic, key, order), and a broker outage with the recovery | `scripts/kafka-e2e.mjs`, `warehouse-worker/test/e2e/`           |
 | Message verification runs the provider's real code: a reservation publishes the event, Pact compares the published message    | `ProductPactVerificationBase.java` (`@PactVerifyProvider`)      |
 | One provider name for HTTP and message contracts, so `can-i-deploy product-service` checks both consumers                     | `ProductPactVerificationBase.java`, `scripts/contract-flow.mjs` |
 
@@ -110,8 +110,25 @@ describes the message it can handle, and the provider proves that its code publi
    - TC-401: the reservation reaches the pick list: topic `stock.reserved`, key `1`, JSON content type;
    - TC-402: taking the last units publishes `StockReserved` and `StockDepleted`, and the worker reorders;
    - TC-403: three reservations of one product land on one partition and arrive in the order they were made;
-   - TC-404: nothing was rejected or delivered twice.
+   - TC-404: nothing was rejected or delivered twice;
+   - TC-405 to TC-407, a Kafka outage: the broker is stopped for 20 s. A reservation is refused within seconds
+     with `503` and `Retry-After`, and no stock is held for it. After the restart, reservations work again, the
+     same consumer (never restarted) receives them, and the refused reservation's event never arrives.
 4. product-service stops and Kafka is removed (`KEEP_KAFKA=1` keeps it; `npm run kafka:down` removes it).
+
+**When Kafka is down**, a reservation fails quickly and completely, instead of half-succeeding:
+
+- **product-service:** the producer gives up on a record after 5 s (`delivery.timeout.ms`; `max.block.ms` is 3 s).
+  That is before `KafkaMessageSender` stops waiting (10 s), so a send reported as failed is never written later
+  (TC-216). `ReservationService` then undoes the stock change, and the API answers `503` with `Retry-After: 5`
+  (TC-213, TC-215). If only `StockDepleted` fails, the reservation stands, because the warehouse already has
+  `StockReserved`; the missed reorder is logged (TC-214).
+- **warehouse-worker:** the consumer retries without limit, waiting 0.5, 1, 2, 4 and then 5 s between attempts.
+  With the client's default (3 retries, 1 s apart) it gave up about 12 s into an outage and never read another
+  record.
+- **Found by the outage test:** with the topic's metadata not yet known, `KafkaTemplate.send()` fails at once
+  (`Topic stock.reserved not present in metadata`) instead of returning a failed future; that path was a `500`
+  with the stock still held, until the sender handled it too (TC-217).
 
 The contract and this flow check different things: the contract holds product-service to the fields the worker
 relies on, before either is deployed and without a broker; the flow checks the part around the message (record
@@ -175,8 +192,8 @@ Each side on its own (no broker needed):
 
 ```bash
 cd checkout-web && npm test                 # 6 unit + 6 contract tests, writes pacts/checkout-web-product-service.json
-cd warehouse-worker && npm test             # 15 unit + 2 message contract tests, writes pacts/warehouse-worker-product-service.json
-cd product-service && ./mvnw test           # 18 own tests + verification of the pact files in pacts/
+cd warehouse-worker && npm test             # 16 unit + 2 message contract tests, writes pacts/warehouse-worker-product-service.json
+cd product-service && ./mvnw test           # 23 own tests + verification of the pact files in pacts/
 ```
 
 ## The workflow, step by step
@@ -224,9 +241,10 @@ In CI the run summary shows the same matrix for both consumers, with one failed 
 ## Results
 
 - **checkout-web:** 12 tests (6 contract, 6 unit), about 3 s.
-- **warehouse-worker:** 17 tests (2 message contract, 15 unit), about 2 s; TC-313 runs only in the event demo.
-- **Provider:** 18 own tests + 8 verified interactions (6 HTTP, 2 messages).
-- **Kafka end-to-end (optional):** 4 tests; about 30 s for the whole flow locally, Kafka start included.
+- **warehouse-worker:** 18 tests (2 message contract, 16 unit), about 2 s; TC-313 runs only in the event demo.
+- **Provider:** 23 own tests + 8 verified interactions (6 HTTP, 2 messages).
+- **Kafka end-to-end (optional):** 7 tests (4 flow, 3 outage); about 50 s locally, Kafka start and the 20 s
+  outage included.
 - **Full workflow locally:** about 35 s with the broker already running.
 - **CI:** all three jobs green, about 1.5 minutes; the run page shows the broker matrix.
 - **Mutation checks** (temporary changes, reverted):
@@ -238,7 +256,11 @@ In CI the run summary shows the same matrix for both consumers, with one failed 
   - keying events by event id instead of product id fails the metadata: `Expected '<uuid>' to match '^\d+$'`;
   - writing instants as epoch numbers fails with `$.occurredAt Expected 1797223706.58 to match '<ISO regex>'`;
   - Kafka flow: sending without the `contentType` header gets every record rejected by the worker
-    (`expected 'rejected' to be 'applied'`), and a random record key makes the flow time out waiting for key `1`.
+    (`expected 'rejected' to be 'applied'`), and a random record key makes the flow time out waiting for key `1`;
+  - Kafka outage: without the worker's endless retries, TC-406 times out (the consumer never reads again);
+    without the producer's timeouts, the refusal takes 10 s (`expected 10017 to be less than 8000`) and the refused
+    reservation's event arrives after the restart (TC-407); without the stock rollback, TC-213 fails with
+    `expected: 4`.
 
 ## CI
 
@@ -248,7 +270,7 @@ In CI the run summary shows the same matrix for both consumers, with one failed 
    file as an artifact) and **Provider** (`./mvnw test` on Temurin 17) in parallel.
 2. **Pact workflow with broker**: Docker Compose broker, `npm run contract`, both breaking-change demos
    (`demo:breaking`, `demo:breaking:event`), and the broker's matrix as a table on the run's summary page.
-3. **Kafka end-to-end (optional)**, alongside: `npm run e2e:kafka`, JUnit XML as `junit-kafka-e2e`, and
+3. **Kafka end-to-end (optional)**, alongside: `npm run e2e:kafka` (flow and outage), JUnit XML as `junit-kafka-e2e`, and
    product-service's log on failure. Not a required check: the contract jobs are the gate.
 
 The consumer and provider test results are kept as JUnit XML (`junit-consumer`, `junit-warehouse-worker`,
@@ -286,9 +308,11 @@ Contract testing and Pact questions, each answered with a pointer to this projec
 
 ## Known limitations
 
-- The Kafka flow is optional and runs one broker without authentication; publishing waits for the broker
-  inside the reservation request, without an outbox (integration-testing-testcontainers shows the outbox), and
-  rejected records are only reported, not sent to a dead-letter topic.
+- The Kafka flow is optional and runs one broker without authentication. Publishing waits for the broker inside
+  the reservation request, without an outbox (integration-testing-testcontainers shows the outbox): while Kafka is
+  down, reservations queue for up to 5 s each before their `503`; a `StockDepleted` that fails after
+  `StockReserved` is only logged; and an acknowledgement lost after the broker wrote a record would still be
+  reported as a failure. Rejected records are only reported, not sent to a dead-letter topic.
 - The worker's Kafka client (`@platformatic/kafka`) supports Kafka up to 4.2, so the broker image stays on 4.2.
 - The broker in CI is new for every run, so pacts are always "pending" there on the first verification; the
   gate is `can-i-deploy`, which is what pipelines rely on anyway.

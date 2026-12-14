@@ -1,9 +1,14 @@
 package com.niranjankagri.products.api;
 
+import com.niranjankagri.products.events.EventPublishException;
 import com.niranjankagri.products.product.ProductNotFoundException;
 import com.niranjankagri.products.reservation.InsufficientStockException;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -17,6 +22,23 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
  */
 @RestControllerAdvice
 public class ApiExceptionHandler {
+
+    /** Seconds a client should wait before it tries again after a 503. */
+    static final String RETRY_AFTER_SECONDS = "5";
+
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    /**
+     * 503 when the stock event could not be published (Kafka down): nothing was reserved, so trying again is safe.
+     * Retry-After says when; the body names no topic or broker.
+     */
+    @ExceptionHandler(EventPublishException.class)
+    public ResponseEntity<Map<String, Object>> eventsUnavailable(EventPublishException e) {
+        log.warn("Reservation refused: {}", e.getMessage());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+            .header(HttpHeaders.RETRY_AFTER, RETRY_AFTER_SECONDS)
+            .body(Map.of("error", "Stock events are unavailable, try again later"));
+    }
 
     /** 404 with the message, for example "Product 999 not found". */
     @ExceptionHandler(ProductNotFoundException.class)

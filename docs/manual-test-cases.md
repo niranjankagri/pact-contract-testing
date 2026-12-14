@@ -9,14 +9,16 @@ leads straight to the case below.
 |---|---|---|
 | TC-201 to TC-207 | product-service REST API (provider) | `product-service/.../ProductApiTest.java` |
 | TC-208, TC-209 | product-service stock events: topic, key, JSON (provider) | `product-service/.../events/EventMessageFactoryTest.java` |
-| TC-210 to TC-212 | product-service Kafka transport (provider) | `product-service/.../events/KafkaMessageSenderTest.java` |
+| TC-210 to TC-212, TC-216, TC-217 | product-service Kafka transport (provider) | `product-service/.../events/KafkaMessageSenderTest.java` |
+| TC-213 to TC-215 | A reservation whose event cannot be published (provider) | `product-service/.../reservation/ReservationServiceTest.java`, `.../api/ApiExceptionHandlerTest.java` |
 | TC-301 to TC-307 | Contract checkout-web → product-service (consumer expectations) | `checkout-web/test/pact/*.pact.test.ts`, verified against the provider by `ProductPactFolderTest` / `ProductPactBrokerTest` |
 | TC-311 to TC-313 | Event contract product-service → warehouse-worker (message consumer expectations) | `warehouse-worker/test/pact/*.pact.test.ts`, verified by the same provider tests |
 | TC-401 to TC-404 | Optional Kafka end-to-end flow product-service → Kafka → warehouse-worker | `warehouse-worker/test/e2e/kafkaFlow.e2e.test.ts` (`npm run e2e:kafka`) |
+| TC-405 to TC-407 | Optional Kafka outage and recovery | `warehouse-worker/test/e2e/kafkaOutage.e2e.test.ts` (`npm run e2e:kafka`) |
 
 The Pact interaction descriptions (`uponReceiving(...)`, `expectsToReceive(...)`) are **not** renamed: they identify each
 interaction in the pact file and in the broker, so a new description would look like a new contract.
-Not listed: unit tests (`checkout-web/test/unit`, `warehouse-worker/test/unit`, `ReservationServiceTest`).
+Not listed: unit tests (`checkout-web/test/unit`, `warehouse-worker/test/unit`, the other `ReservationServiceTest` tests).
 
 ## Setup
 
@@ -137,13 +139,47 @@ does it, or any Kafka admin tool), and run product-service with `-Dspring-boot.r
 
 | # | Step | Expected result |
 |---|---|---|
-| 1 | Stop Kafka, then `POST /products/1/reservations` `{"quantity":1}` | after about 10 s an error; the log names `Could not publish event to stock.reserved (key 1)` |
+| 1 | Stop Kafka, then `POST /products/1/reservations` `{"quantity":1}` | within about 5 s `503` (TC-215); the log names `Could not publish event to stock.reserved (key 1)` |
 
 ### TC-212 The log transport is the default
 
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Run product-service without the `kafka` profile and reserve | an `event topic=...` log line, no Kafka connection |
+
+### TC-213 StockReserved cannot be published: the reservation fails, the stock is as before
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Note product 2's stock (`GET /products/2`), stop Kafka, reserve 3 units of product 2 | `503` |
+| 2 | `GET /products/2` | the same stock as in step 1 |
+| 3 | Start Kafka, reserve 3 units of product 2 again | `201` (the units were free again) |
+
+### TC-214 Only StockDepleted fails: the reservation stands
+
+Automated only (the unit test makes the second event fail; a real outage between two sends is hard to time).
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Reserve the last units with a transport that fails on `stock.depleted` only | `201`; stock 0; `StockReserved` sent; an ERROR log line `... StockDepleted for product 2 was not published; no reorder` |
+
+### TC-215 An unpublished event is 503 with Retry-After
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Stop Kafka and reserve | `503`, header `Retry-After: 5`, body `{"error":"Stock events are unavailable, try again later"}`; no topic or broker address in the body |
+
+### TC-216 Kafka profile: a failed send is never written later
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read `application-kafka.properties` | `delivery.timeout.ms` (5000) is shorter than `KafkaMessageSender.SEND_TIMEOUT` (10 s), at least `request.timeout.ms`; `max.block.ms` (3000) no longer than the delivery timeout |
+
+### TC-217 A send that fails at once fails the publish the same way
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Start product-service with Kafka stopped (no topic metadata yet) and reserve | `503` after about 3 s (`max.block.ms`), not `500`; the log names `Topic stock.reserved not present in metadata` |
 
 ## Kafka end-to-end flow (`warehouse-worker/test/e2e`, optional)
 
@@ -177,6 +213,35 @@ consumer in a new consumer group. Products as in the demo catalogue (product 2 h
 | # | Step | Expected result |
 |---|---|---|
 | 1 | After TC-401 to TC-403, list the outcomes | every delivery `applied`; none `rejected` or `duplicate` |
+
+## Kafka outage and recovery (`warehouse-worker/test/e2e/kafkaOutage.e2e.test.ts`, optional)
+
+Part of `npm run e2e:kafka`, which passes the Compose file (`KAFKA_COMPOSE_FILE`): the test stops and starts that
+broker only. By hand: `docker compose -f kafka/docker-compose.yml stop kafka` and `... up -d --wait kafka`, with
+product-service (profile `kafka`) and a worker consumer running.
+
+### TC-405 Kafka down: the reservation is refused within seconds, and the stock is unchanged
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Reserve 1 unit of product 1 and wait for it on the pick list | `201`; on the pick list |
+| 2 | Note the stock, stop Kafka, reserve 1 unit of product 1 | `503` in less than 8 s, `Retry-After: 5`, body `{"error":"Stock events are unavailable, try again later"}` |
+| 3 | `GET /products/1` | the stock from step 2 |
+| 4 | Keep Kafka stopped for 20 s in all | (longer than the client's default retries last) |
+
+### TC-406 Kafka back: reservations succeed and the same consumer receives them
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Start Kafka, reserve 1 unit of product 1 (repeat after a `503` while the producer reconnects) | `201` within 30 s |
+| 2 | Wait for the worker, without restarting it | the reservation on the pick list |
+
+### TC-407 No refused reservation reaches the warehouse
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Read product 1's pick list after the reservation from TC-405 step 1 | exactly one line: the reservation from TC-406 |
+| 2 | List the outcomes | every delivery `applied` |
 
 ## Contract (`checkout-web/test/pact`)
 
